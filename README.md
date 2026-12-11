@@ -31,6 +31,19 @@ brew install alexraskin/tap/s1m
 
 # Go
 go install github.com/alexraskin/s1m/cmd/s1m@latest
+
+# Nix
+nix run github:alexraskin/s1m
+```
+
+With Home Manager (flakes), add the input and the package:
+
+```nix
+# flake.nix
+inputs.s1m.url = "github:alexraskin/s1m";
+
+# home.nix
+home.packages = [ inputs.s1m.packages.${pkgs.stdenv.hostPlatform.system}.default ];
 ```
 
 ## Usage
