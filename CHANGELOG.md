@@ -1,5 +1,9 @@
 # Changelog
 
+## [v2.0.1](https://github.com/alexraskin/s1m/compare/v2.0.0...v2.0.1) - 2026-12-11
+
+- Update GitHub Actions and fix tagpr by @alexraskin in https://github.com/alexraskin/s1m/pull/2
+
 ## [v1.0.2](https://github.com/yumafuu/s1m/compare/v1.0.1...v1.0.2) - 2024-10-09
 - Bump github.com/aws/aws-sdk-go-v2/service/ssm from 1.50.6 to 1.52.4 by @dependabot in https://github.com/yumafuu/s1m/pull/30
 - Bump github.com/aws/aws-sdk-go-v2 from 1.30.3 to 1.30.4 by @dependabot in https://github.com/yumafuu/s1m/pull/37
