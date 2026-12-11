@@ -231,6 +231,9 @@ func (m *Model) reload(idx int) tea.Cmd {
 	b.gen++
 	b.loading = true
 	b.incoming = nil
+	if idx == m.active {
+		m.hide()
+	}
 	if b.streaming() {
 		b.setItems(nil)
 		b.resetFetches()
@@ -238,12 +241,13 @@ func (m *Model) reload(idx int) tea.Cmd {
 	return nextPageCmd(m.region, idx, b.gen, startList(ctx, b.store))
 }
 
-// onSelect refreshes the preview and fetches the selected value and tags if needed.
+// onSelect refreshes the preview and fetches the selected item's tags and, for
+// non-sensitive items, its value. Sensitive values wait for reveal or copy.
 func (m *Model) onSelect() tea.Cmd {
 	key := m.selectedKey()
 	if key != m.shownKey {
+		m.hide()
 		m.shownKey = key
-		m.revealed = false
 		m.value.GotoTop()
 	}
 	m.refreshPreview()
@@ -254,7 +258,7 @@ func (m *Model) onSelect() tea.Cmd {
 	}
 	b := m.cur()
 	var cmds []tea.Cmd
-	if it.Value == nil && !b.fetching[it.Name] {
+	if !it.Sensitive && it.Value == nil && !b.fetching[it.Name] {
 		b.fetching[it.Name] = true
 		cmds = append(cmds, fetchCmd(m.ctx, m.region, m.active, b.store, *it, false))
 	}
@@ -263,6 +267,33 @@ func (m *Model) onSelect() tea.Cmd {
 		cmds = append(cmds, tagsCmd(m.ctx, m.region, m.active, t, *it))
 	}
 	return tea.Batch(cmds...)
+}
+
+// hide masks the shown item and drops its sensitive value, so plaintext is
+// held only while revealed. Call it before leaving the item, backend or region.
+func (m *Model) hide() {
+	m.revealed = false
+	if it := m.cur().item(m.shownKey); it != nil && it.Sensitive {
+		it.Value = nil
+	}
+	m.refreshPreview()
+}
+
+// toggleReveal shows or hides the selected value, fetching a sensitive one on reveal.
+func (m *Model) toggleReveal() tea.Cmd {
+	if m.revealed {
+		m.hide()
+		return nil
+	}
+	m.revealed = true
+	m.refreshPreview()
+	b := m.cur()
+	it := b.item(m.shownKey)
+	if it == nil || it.Value != nil || b.fetching[it.Name] {
+		return nil
+	}
+	b.fetching[it.Name] = true
+	return fetchCmd(m.ctx, m.region, m.active, b.store, *it, false)
 }
 
 func (m *Model) handleTags(msg tagsLoadedMsg) {
@@ -391,8 +422,13 @@ func (m *Model) handleValue(msg valueLoadedMsg) tea.Cmd {
 		return nil
 	}
 	delete(b.fetching, msg.name)
+	shown := m.isActive(msg.region, msg.backend) && msg.name == m.shownKey
 	if msg.err != nil {
 		m.setStatus(statusErr, "%s: %v", msg.name, msg.err)
+		if shown && m.revealed {
+			m.revealed = false
+			m.refreshPreview()
+		}
 		return nil
 	}
 	it := b.item(msg.name)
@@ -400,9 +436,13 @@ func (m *Model) handleValue(msg valueLoadedMsg) tea.Cmd {
 		return nil
 	}
 	v := msg.value
-	it.Value = &v
-	if m.isActive(msg.region, msg.backend) && msg.name == m.shownKey {
-		m.refreshPreview()
+	// A sensitive value is kept only while it is revealed on screen. Replies for
+	// copies, or ones arriving after the user hid or left the item, are not cached.
+	if !it.Sensitive || (shown && m.revealed) {
+		it.Value = &v
+		if shown {
+			m.refreshPreview()
+		}
 	}
 	if msg.copyAfter {
 		return copyCmd(m.writeClipboard, "value of "+msg.name, v)
@@ -467,9 +507,7 @@ func (m *Model) handleBrowseKey(msg tea.KeyPressMsg) tea.Cmd {
 		m.setStatus(statusInfo, "Reloading %s…", b.store.Label())
 		return m.reload(m.active)
 	case key.Matches(msg, k.Reveal):
-		m.revealed = !m.revealed
-		m.refreshPreview()
-		return nil
+		return m.toggleReveal()
 	case key.Matches(msg, k.CopyName):
 		if it := m.selected(); it != nil {
 			return copyCmd(m.writeClipboard, "name "+it.Name, it.Name)
@@ -487,6 +525,7 @@ func (m *Model) switchBackend() tea.Cmd {
 	if len(m.backends) < 2 {
 		return nil
 	}
+	m.hide()
 	m.active = (m.active + 1) % len(m.backends)
 	m.shownKey = "\x00"
 	m.layout()
@@ -591,10 +630,10 @@ func (m *Model) switchRegion(region string) tea.Cmd {
 	if region == m.region {
 		return m.onSelect()
 	}
+	m.hide()
 	m.region = region
 	m.backends = m.backendsFor(region)
 	m.active = min(m.active, len(m.backends)-1)
-	m.revealed = false
 	m.shownKey = "\x00"
 	m.layout()
 	b := m.cur()
@@ -702,8 +741,7 @@ func (m *Model) handleSearchNavKey(msg tea.KeyPressMsg) tea.Cmd {
 	case key.Matches(msg, k.SwitchRegion):
 		return m.openRegionPicker()
 	case key.Matches(msg, k.Reveal):
-		m.revealed = !m.revealed
-		m.refreshPreview()
+		return m.toggleReveal()
 	case key.Matches(msg, k.CopyName):
 		if it := m.selected(); it != nil {
 			return copyCmd(m.writeClipboard, "name "+it.Name, it.Name)
