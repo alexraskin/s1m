@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"image/color"
 	"strings"
 	"time"
 
@@ -48,9 +47,6 @@ func (m *Model) layout() {
 	innerW, innerH := d.rightW-2, d.valueH-2
 	m.value.SetWidth(innerW)
 	m.value.SetHeight(innerH)
-	m.editor.SetWidth(innerW)
-	m.editor.SetHeight(innerH)
-	m.name.SetWidth(innerW)
 	m.refreshPreview()
 }
 
@@ -108,28 +104,8 @@ func infoLines(it *store.Item) string {
 	}, "\n")
 }
 
-func roleColor(r colorRole) color.Color {
-	switch r {
-	case roleEdit:
-		return colorEdit
-	case roleCreate:
-		return colorCreate
-	case roleDelete:
-		return colorDelete
-	}
-	return colorBorder
-}
-
 func (m *Model) helpView() string {
 	switch m.mode {
-	case modeEditValue, modeCreateValue:
-		return dimStyle.Render("esc finish editing • ctrl+c quit")
-	case modeCreateName:
-		return dimStyle.Render("enter next • esc cancel")
-	case modeCreateType:
-		return dimStyle.Render("j/k move • 1-9/enter select • esc cancel")
-	case modeConfirm:
-		return dimStyle.Render("y confirm • any other key cancels")
 	case modeSearchInput:
 		return dimStyle.Render("type to filter • ↑/↓ ctrl+n/p move • ctrl+u clear • ctrl+w delete word • enter/esc results • tab switch backend")
 	case modeSearchNav:
@@ -192,40 +168,11 @@ func (m *Model) leftPane(d dims) string {
 }
 
 func (m *Model) valuePane(d dims) string {
-	c := roleColor(m.role)
-	switch m.mode {
-	case modeEditValue:
-		return panel("Edit value — esc to finish", m.editor.View(), d.rightW, d.valueH, c)
-	case modeCreateValue:
-		return panel("Value — esc to finish", m.editor.View(), d.rightW, d.valueH, c)
-	case modeCreateName:
-		return panel("Name — enter to continue", m.name.View(), d.rightW, d.valueH, c)
-	case modeCreateType:
-		w, _ := m.writer()
-		var lines []string
-		for i, t := range w.Types() {
-			l := fmt.Sprintf("%d  %s", i+1, t)
-			if i == m.typeIdx {
-				l = editStyle.Bold(true).Render("› " + l)
-			} else {
-				l = "  " + l
-			}
-			lines = append(lines, l)
-		}
-		return panel("Type", strings.Join(lines, "\n"), d.rightW, d.valueH, c)
-	}
-	return panel("Value", m.value.View(), d.rightW, d.valueH, c)
+	return panel("Value", m.value.View(), d.rightW, d.valueH, colorBorder)
 }
 
 func (m *Model) infoPane(d dims) string {
-	var it *store.Item
-	switch m.mode {
-	case modeCreateName, modeCreateType, modeCreateValue:
-		it = &m.draft
-	default:
-		it = m.cur().item(m.shownKey)
-	}
-	return panel("Info", infoLines(it), d.rightW, infoHeight, roleColor(m.role))
+	return panel("Info", infoLines(m.cur().item(m.shownKey)), d.rightW, infoHeight, colorBorder)
 }
 
 func (m *Model) View() tea.View {

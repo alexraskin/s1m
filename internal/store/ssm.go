@@ -13,19 +13,14 @@ import (
 
 type ssmAPI interface {
 	ssm.GetParametersByPathAPIClient
-	PutParameter(ctx context.Context, in *ssm.PutParameterInput, opts ...func(*ssm.Options)) (*ssm.PutParameterOutput, error)
-	DeleteParameter(ctx context.Context, in *ssm.DeleteParameterInput, opts ...func(*ssm.Options)) (*ssm.DeleteParameterOutput, error)
 }
 
-// SSM is Systems Manager Parameter Store. Values are decrypted at list time.
+// SSM is a read-only view of Systems Manager Parameter Store. Values are decrypted at list time.
 type SSM struct {
 	api ssmAPI
 }
 
-var (
-	_ Store  = (*SSM)(nil)
-	_ Writer = (*SSM)(nil)
-)
+var _ Store = (*SSM)(nil)
 
 func NewSSM(cfg aws.Config) *SSM {
 	return &SSM{api: ssm.NewFromConfig(cfg)}
@@ -33,14 +28,6 @@ func NewSSM(cfg aws.Config) *SSM {
 
 func (s *SSM) Kind() Kind    { return KindSSM }
 func (s *SSM) Label() string { return "SSM" }
-
-func (s *SSM) Types() []string {
-	return []string{
-		string(types.ParameterTypeString),
-		string(types.ParameterTypeSecureString),
-		string(types.ParameterTypeStringList),
-	}
-}
 
 func (s *SSM) List(ctx context.Context) ([]Item, error) {
 	p := ssm.NewGetParametersByPathPaginator(s.api, &ssm.GetParametersByPathInput{
@@ -78,22 +65,4 @@ func (s *SSM) Value(_ context.Context, it Item) (string, error) {
 		return "", errors.New("parameter value not loaded")
 	}
 	return *it.Value, nil
-}
-
-func (s *SSM) Put(ctx context.Context, it Item) error {
-	if it.Value == nil {
-		return errors.New("parameter value is empty")
-	}
-	_, err := s.api.PutParameter(ctx, &ssm.PutParameterInput{
-		Name:      aws.String(it.Name),
-		Type:      types.ParameterType(it.Type),
-		Value:     it.Value,
-		Overwrite: aws.Bool(true),
-	})
-	return err
-}
-
-func (s *SSM) Delete(ctx context.Context, name string) error {
-	_, err := s.api.DeleteParameter(ctx, &ssm.DeleteParameterInput{Name: aws.String(name)})
-	return err
 }

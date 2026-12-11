@@ -11,16 +11,12 @@ import (
 var (
 	colorBorder = lipgloss.BrightBlack
 	colorFocus  = lipgloss.BrightWhite
-	colorEdit   = lipgloss.BrightBlue
-	colorCreate = lipgloss.BrightGreen
-	colorDelete = lipgloss.BrightRed
 
 	dimStyle     = lipgloss.NewStyle().Foreground(lipgloss.BrightBlack)
 	labelStyle   = lipgloss.NewStyle().Foreground(lipgloss.BrightBlack)
 	okStyle      = lipgloss.NewStyle().Foreground(lipgloss.BrightGreen)
 	errStyle     = lipgloss.NewStyle().Foreground(lipgloss.BrightRed)
 	warnStyle    = lipgloss.NewStyle().Foreground(lipgloss.BrightYellow)
-	editStyle    = lipgloss.NewStyle().Foreground(lipgloss.BrightBlue)
 	tabActive    = lipgloss.NewStyle().Bold(true).Reverse(true).Padding(0, 1)
 	tabInactive  = lipgloss.NewStyle().Foreground(lipgloss.BrightBlack).Padding(0, 1)
 	appNameStyle = lipgloss.NewStyle().Bold(true).Padding(0, 1)

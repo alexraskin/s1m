@@ -4,12 +4,9 @@ package tui
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
-	"charm.land/bubbles/v2/textarea"
-	"charm.land/bubbles/v2/textinput"
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"github.com/atotto/clipboard"
@@ -22,14 +19,9 @@ import (
 type mode int
 
 const (
-	modeBrowse mode = iota
-	modeEditValue
-	modeCreateName
-	modeCreateType
-	modeCreateValue
-	modeConfirm
-	modeSearchInput // typing a query
-	modeSearchNav   // moving through results
+	modeBrowse      mode = iota
+	modeSearchInput      // typing a query
+	modeSearchNav        // moving through results
 )
 
 func (m mode) searching() bool { return m == modeSearchInput || m == modeSearchNav }
@@ -68,41 +60,17 @@ func (b *backend) names() []string {
 	return out
 }
 
-type confirmation struct {
-	prompt string
-	action tea.Cmd
-	color  colorRole
-}
-
-type colorRole int
-
-const (
-	roleNone colorRole = iota
-	roleEdit
-	roleCreate
-	roleDelete
-)
-
 type Model struct {
 	ctx      context.Context
 	backends []*backend
 	active   int
 
 	mode     mode
-	draft    store.Item
-	typeIdx  int
-	confirm  confirmation
-	role     colorRole
 	revealed bool
 	shownKey string
 
-	// pendingSelect is applied once the active backend finishes reloading.
-	pendingSelect string
-
 	search searchview.Model
 	value  viewport.Model
-	editor textarea.Model
-	name   textinput.Model
 	help   help.Model
 	keys   keyMap
 
@@ -120,8 +88,6 @@ func New(ctx context.Context, stores []store.Store, active int) *Model {
 		ctx:            ctx,
 		active:         min(max(active, 0), len(stores)-1),
 		value:          viewport.New(),
-		editor:         textarea.New(),
-		name:           textinput.New(),
 		search:         searchview.New(),
 		help:           help.New(),
 		keys:           defaultKeys(),
@@ -136,19 +102,10 @@ func New(ctx context.Context, stores []store.Store, active int) *Model {
 		})
 	}
 	m.value.SoftWrap = true
-	m.editor.ShowLineNumbers = false
-	m.editor.Prompt = ""
-	m.editor.CharLimit = 0
-	m.name.Prompt = ""
 	return m
 }
 
 func (m *Model) cur() *backend { return m.backends[m.active] }
-
-func (m *Model) writer() (store.Writer, bool) {
-	w, ok := m.cur().store.(store.Writer)
-	return w, ok
-}
 
 func (m *Model) selectedKey() string {
 	if m.mode.searching() {
@@ -204,15 +161,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case valueLoadedMsg:
 		return m, m.handleValue(msg)
 
-	case opDoneMsg:
-		if msg.err != nil {
-			m.setStatus(statusErr, "%v", msg.err)
-		} else {
-			m.setStatus(statusOK, "%s", msg.text)
-		}
-		m.pendingSelect = msg.selectName
-		return m, m.reload(m.active)
-
 	case copiedMsg:
 		if msg.err != nil {
 			m.setStatus(statusOK, "Copied %s (via terminal OSC 52)", msg.label)
@@ -253,10 +201,6 @@ func (m *Model) handleItems(msg itemsLoadedMsg) tea.Cmd {
 	if msg.backend == m.active && m.mode.searching() {
 		m.search.SetNames(b.names())
 	}
-	if msg.backend == m.active && m.pendingSelect != "" {
-		b.tree.Select(m.pendingSelect)
-		m.pendingSelect = ""
-	}
 	if msg.backend != m.active {
 		return nil
 	}
@@ -288,70 +232,12 @@ func (m *Model) handleValue(msg valueLoadedMsg) tea.Cmd {
 
 func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 	switch m.mode {
-	case modeEditValue, modeCreateValue:
-		if msg.String() == "esc" {
-			return m.finishValueEdit()
-		}
-		var cmd tea.Cmd
-		m.editor, cmd = m.editor.Update(msg)
-		return cmd
-
-	case modeCreateName:
-		switch msg.String() {
-		case "esc":
-			return m.cancel()
-		case "enter":
-			name := strings.TrimSpace(m.name.Value())
-			if name == "" || strings.HasSuffix(name, "/") {
-				m.setStatus(statusWarn, "Enter a parameter name")
-				return nil
-			}
-			m.name.Blur()
-			m.draft = store.Item{Kind: m.cur().store.Kind(), Name: name}
-			m.typeIdx = 0
-			m.mode = modeCreateType
-			return nil
-		}
-		var cmd tea.Cmd
-		m.name, cmd = m.name.Update(msg)
-		return cmd
-
-	case modeCreateType:
-		w, _ := m.writer()
-		types := w.Types()
-		switch s := msg.String(); {
-		case s == "esc":
-			return m.cancel()
-		case key.Matches(msg, m.keys.Down):
-			m.typeIdx = min(m.typeIdx+1, len(types)-1)
-		case key.Matches(msg, m.keys.Up):
-			m.typeIdx = max(m.typeIdx-1, 0)
-		case len(s) == 1 && s[0] >= '1' && int(s[0]-'1') < len(types):
-			m.typeIdx = int(s[0] - '1')
-			fallthrough
-		case s == "enter":
-			m.draft.Type = types[m.typeIdx]
-			m.editor.Reset()
-			m.mode = modeCreateValue
-			return m.editor.Focus()
-		}
-		return nil
-
 	case modeSearchInput:
 		return m.handleSearchInputKey(msg)
 
 	case modeSearchNav:
 		return m.handleSearchNavKey(msg)
 
-	case modeConfirm:
-		m.mode = modeBrowse
-		m.role = roleNone
-		if s := msg.String(); s == "y" || s == "Y" {
-			m.setStatus(statusInfo, "Working…")
-			return m.confirm.action
-		}
-		m.setStatus(statusWarn, "Cancelled")
-		return m.onSelect()
 	}
 
 	return m.handleBrowseKey(msg)
@@ -405,12 +291,6 @@ func (m *Model) handleBrowseKey(msg tea.KeyPressMsg) tea.Cmd {
 		return nil
 	case key.Matches(msg, k.CopyValue):
 		return m.copyValue()
-	case key.Matches(msg, k.Edit):
-		return m.startEdit()
-	case key.Matches(msg, k.Create):
-		return m.startCreate()
-	case key.Matches(msg, k.Delete):
-		return m.startDelete()
 	default:
 		return nil
 	}
@@ -448,113 +328,9 @@ func (m *Model) copyValue() tea.Cmd {
 	return fetchCmd(m.ctx, m.active, b.store, *it, true)
 }
 
-func (m *Model) readOnly() bool {
-	if _, ok := m.writer(); ok {
-		return false
-	}
-	m.setStatus(statusWarn, "%s is read-only", m.cur().store.Label())
-	return true
-}
-
-func (m *Model) startEdit() tea.Cmd {
-	if m.readOnly() {
-		return nil
-	}
-	it := m.selected()
-	if it == nil || it.Value == nil {
-		return nil
-	}
-	m.draft = *it
-	m.editor.SetValue(*it.Value)
-	m.mode = modeEditValue
-	m.role = roleEdit
-	m.setStatus(statusInfo, "Editing %s — esc to finish", it.Name)
-	return m.editor.Focus()
-}
-
-func (m *Model) startCreate() tea.Cmd {
-	if m.readOnly() {
-		return nil
-	}
-	m.name.SetValue(m.cur().tree.CurrentDir())
-	m.name.CursorEnd()
-	m.mode = modeCreateName
-	m.role = roleCreate
-	m.setStatus(statusInfo, "New parameter — enter to continue, esc to cancel")
-	return m.name.Focus()
-}
-
-func (m *Model) startDelete() tea.Cmd {
-	if m.readOnly() {
-		return nil
-	}
-	it := m.selected()
-	if it == nil {
-		return nil
-	}
-	w, _ := m.writer()
-	name := it.Name
-	m.askConfirm(fmt.Sprintf("Delete %s?", name), roleDelete, func() tea.Msg {
-		if err := w.Delete(m.ctx, name); err != nil {
-			return opDoneMsg{err: err}
-		}
-		return opDoneMsg{text: "Deleted " + name}
-	})
-	return nil
-}
-
-func (m *Model) finishValueEdit() tea.Cmd {
-	v := m.editor.Value()
-	m.editor.Blur()
-	w, _ := m.writer()
-	draft := m.draft
-	draft.Value = &v
-
-	if m.mode == modeEditValue {
-		if m.draft.Value != nil && *m.draft.Value == v {
-			return m.cancel()
-		}
-		m.askConfirm(fmt.Sprintf("Update %s?", draft.Name), roleEdit, func() tea.Msg {
-			if err := w.Put(m.ctx, draft); err != nil {
-				return opDoneMsg{err: err}
-			}
-			return opDoneMsg{text: fmt.Sprintf("Updated %s (%s)", draft.Name, draft.Type), selectName: draft.Name}
-		})
-		return nil
-	}
-
-	m.askConfirm(fmt.Sprintf("Create %s (%s)?", draft.Name, draft.Type), roleCreate, func() tea.Msg {
-		if err := w.Put(m.ctx, draft); err != nil {
-			return opDoneMsg{err: err}
-		}
-		return opDoneMsg{text: fmt.Sprintf("Created %s (%s)", draft.Name, draft.Type), selectName: draft.Name}
-	})
-	return nil
-}
-
-func (m *Model) askConfirm(prompt string, role colorRole, action tea.Cmd) {
-	m.confirm = confirmation{prompt: prompt, action: action, color: role}
-	m.mode = modeConfirm
-	m.role = role
-	m.setStatus(statusWarn, "%s (y/n)", prompt)
-}
-
-func (m *Model) cancel() tea.Cmd {
-	m.mode = modeBrowse
-	m.role = roleNone
-	m.name.Blur()
-	m.editor.Blur()
-	m.setStatus(statusInfo, "")
-	return m.onSelect()
-}
-
 func (m *Model) updateInputs(msg tea.Msg) tea.Cmd {
 	var cmd tea.Cmd
 	switch m.mode {
-	case modeEditValue, modeCreateValue:
-		m.editor, cmd = m.editor.Update(msg)
-	case modeCreateName:
-		m.name, cmd = m.name.Update(msg)
 	case modeSearchInput:
 		cmd = m.search.Update(msg)
 	}

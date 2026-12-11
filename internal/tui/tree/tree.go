@@ -229,22 +229,6 @@ func (m *Model) Select(key string) bool {
 	return false
 }
 
-// CurrentDir is the directory a new item would be created in.
-func (m Model) CurrentDir() string {
-	r, ok := m.Selected()
-	switch {
-	case !ok:
-		return "/"
-	case r.Dir:
-		return r.Path
-	default:
-		if i := strings.LastIndex(r.Key, "/"); i >= 0 {
-			return r.Key[:i+1]
-		}
-		return ""
-	}
-}
-
 func (m *Model) clamp() {
 	m.cursor = min(max(m.cursor, 0), max(len(m.rows)-1, 0))
 	if m.cursor < m.offset {

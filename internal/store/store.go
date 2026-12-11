@@ -34,10 +34,3 @@ type Store interface {
 	// Value returns the item's value, fetching it if the item does not carry one.
 	Value(ctx context.Context, it Item) (string, error)
 }
-
-// Writer is implemented by backends that support create, update and delete.
-type Writer interface {
-	Put(ctx context.Context, it Item) error
-	Delete(ctx context.Context, name string) error
-	Types() []string
-}

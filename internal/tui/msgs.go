@@ -21,12 +21,6 @@ type valueLoadedMsg struct {
 	copyAfter bool
 }
 
-type opDoneMsg struct {
-	text       string
-	err        error
-	selectName string
-}
-
 type copiedMsg struct {
 	label string
 	text  string

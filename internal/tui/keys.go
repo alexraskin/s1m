@@ -5,7 +5,6 @@ import "charm.land/bubbles/v2/key"
 type keyMap struct {
 	Up, Down, Top, Bottom, HalfDown, HalfUp key.Binding
 	Toggle, Expand, Collapse                key.Binding
-	Edit, Create, Delete                    key.Binding
 	CopyValue, CopyName, Reveal             key.Binding
 	Reload, SwitchBackend, Search           key.Binding
 	Help, Quit                              key.Binding
@@ -25,9 +24,6 @@ func defaultKeys() keyMap {
 		Toggle:        b("enter", "fold", "enter", "space"),
 		Expand:        b("l/→", "expand", "l", "right"),
 		Collapse:      b("h/←", "collapse", "h", "left"),
-		Edit:          b("i", "edit", "i"),
-		Create:        b("o", "new", "o"),
-		Delete:        b("d", "delete", "d"),
 		CopyValue:     b("c", "copy value", "c"),
 		CopyName:      b("y", "copy name", "y"),
 		Reveal:        b("v", "reveal", "v"),
@@ -40,14 +36,14 @@ func defaultKeys() keyMap {
 }
 
 func (k keyMap) ShortHelp() []key.Binding {
-	return []key.Binding{k.Search, k.SwitchBackend, k.Reveal, k.CopyValue, k.CopyName, k.Edit, k.Create, k.Delete, k.Help, k.Quit}
+	return []key.Binding{k.Search, k.SwitchBackend, k.Reveal, k.CopyValue, k.CopyName, k.Help, k.Quit}
 }
 
 func (k keyMap) FullHelp() [][]key.Binding {
 	return [][]key.Binding{
 		{k.Up, k.Down, k.Top, k.Bottom, k.HalfDown, k.HalfUp},
 		{k.Toggle, k.Expand, k.Collapse, k.Search, k.SwitchBackend, k.Reload},
-		{k.Reveal, k.CopyValue, k.CopyName, k.Edit, k.Create, k.Delete},
+		{k.Reveal, k.CopyValue, k.CopyName},
 		{k.Help, k.Quit},
 	}
 }

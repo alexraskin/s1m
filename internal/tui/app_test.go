@@ -16,8 +16,6 @@ type fakeStore struct {
 	kind   store.Kind
 	items  []store.Item
 	values map[string]string // lazily returned by Value
-	puts   []store.Item
-	dels   []string
 }
 
 func (f *fakeStore) Kind() store.Kind { return f.kind }
@@ -36,26 +34,13 @@ func (f *fakeStore) Value(_ context.Context, it store.Item) (string, error) {
 	return "", errors.New("no value")
 }
 
-type fakeWriter struct{ *fakeStore }
-
-func (f fakeWriter) Put(_ context.Context, it store.Item) error {
-	f.puts = append(f.puts, it)
-	return nil
-}
-
-func (f fakeWriter) Delete(_ context.Context, name string) error {
-	f.dels = append(f.dels, name)
-	return nil
-}
-func (f fakeWriter) Types() []string { return []string{"String", "SecureString"} }
-
 func strp(s string) *string { return &s }
 
-func newFakes() (fakeWriter, *fakeStore) {
-	ssm := fakeWriter{&fakeStore{kind: store.KindSSM, items: []store.Item{
+func newFakes() (*fakeStore, *fakeStore) {
+	ssm := &fakeStore{kind: store.KindSSM, items: []store.Item{
 		{Kind: store.KindSSM, Name: "/app/db/host", Value: strp("db.local"), Type: "String"},
 		{Kind: store.KindSSM, Name: "/app/db/password", Value: strp("hunter2"), Type: "SecureString", Sensitive: true},
-	}}}
+	}}
 	sm := &fakeStore{
 		kind: store.KindSecretsManager,
 		items: []store.Item{
@@ -81,7 +66,7 @@ func drive(t *testing.T, m *Model, cmd tea.Cmd) {
 		case nil:
 		case tea.BatchMsg:
 			queue = append(queue, msg...)
-		case itemsLoadedMsg, valueLoadedMsg, opDoneMsg, copiedMsg:
+		case itemsLoadedMsg, valueLoadedMsg, copiedMsg:
 			_, next := m.Update(msg)
 			queue = append(queue, next)
 		}
@@ -120,7 +105,7 @@ func press(t *testing.T, m *Model, keys ...string) {
 	}
 }
 
-func setup(t *testing.T) (*Model, fakeWriter, *fakeStore, *[]string) {
+func setup(t *testing.T) (*Model, *fakeStore, *fakeStore, *[]string) {
 	t.Helper()
 	ssm, sm := newFakes()
 	m := New(context.Background(), []store.Store{ssm, sm}, 0)
@@ -159,65 +144,7 @@ func TestCopy(t *testing.T) {
 	}
 }
 
-func TestEditFlow(t *testing.T) {
-	m, ssm, _, _ := setup(t)
-	press(t, m, "G", "i")
-	if m.mode != modeEditValue {
-		t.Fatalf("mode = %v", m.mode)
-	}
-	m.editor.SetValue("new-pass")
-	press(t, m, "esc")
-	if m.mode != modeConfirm {
-		t.Fatalf("expected confirm, got %v", m.mode)
-	}
-	press(t, m, "y")
-	if len(ssm.puts) != 1 || *ssm.puts[0].Value != "new-pass" || ssm.puts[0].Type != "SecureString" {
-		t.Fatalf("puts = %+v", ssm.puts)
-	}
-	if m.mode != modeBrowse || m.statusKind != statusOK {
-		t.Fatalf("mode=%v status=%q", m.mode, m.status)
-	}
-}
-
-func TestEditUnchangedSkipsConfirm(t *testing.T) {
-	m, ssm, _, _ := setup(t)
-	press(t, m, "G", "i", "esc")
-	if m.mode != modeBrowse || len(ssm.puts) != 0 {
-		t.Fatalf("mode=%v puts=%v", m.mode, ssm.puts)
-	}
-}
-
-func TestCreateFlow(t *testing.T) {
-	m, ssm, _, _ := setup(t)
-	press(t, m, "G", "o")
-	if m.name.Value() != "/app/db/" {
-		t.Fatalf("prefilled name = %q", m.name.Value())
-	}
-	m.name.SetValue("/app/db/user")
-	press(t, m, "enter", "2") // SecureString
-	if m.mode != modeCreateValue {
-		t.Fatalf("mode = %v", m.mode)
-	}
-	m.editor.SetValue("admin")
-	press(t, m, "esc", "y")
-	if len(ssm.puts) != 1 || ssm.puts[0].Name != "/app/db/user" || ssm.puts[0].Type != "SecureString" {
-		t.Fatalf("puts = %+v", ssm.puts)
-	}
-}
-
-func TestDeleteCancel(t *testing.T) {
-	m, ssm, _, _ := setup(t)
-	press(t, m, "G", "d", "n")
-	if len(ssm.dels) != 0 || m.mode != modeBrowse {
-		t.Fatalf("dels=%v mode=%v", ssm.dels, m.mode)
-	}
-	press(t, m, "d", "y")
-	if len(ssm.dels) != 1 || ssm.dels[0] != "/app/db/password" {
-		t.Fatalf("dels=%v", ssm.dels)
-	}
-}
-
-func TestSwitchBackendLazyAndReadOnly(t *testing.T) {
+func TestSwitchBackendLazy(t *testing.T) {
 	m, _, _, clip := setup(t)
 	if m.backends[1].loaded {
 		t.Fatal("second backend should load lazily")
@@ -234,12 +161,6 @@ func TestSwitchBackendLazyAndReadOnly(t *testing.T) {
 	press(t, m, "v")
 	if !strings.Contains(m.value.GetContent(), "\n  \"token\"") {
 		t.Fatalf("JSON not pretty-printed: %q", m.value.GetContent())
-	}
-	for _, k := range []string{"i", "o", "d"} {
-		press(t, m, k)
-		if m.mode != modeBrowse || !strings.Contains(m.status, "read-only") {
-			t.Fatalf("%s: mode=%v status=%q", k, m.mode, m.status)
-		}
 	}
 	press(t, m, "c")
 	if (*clip)[len(*clip)-1] != `{"token":"abc"}` {
@@ -282,16 +203,16 @@ func typeText(t *testing.T, m *Model, s string) {
 }
 
 func TestSearchFlow(t *testing.T) {
-	m, ssm, _, clip := setup(t)
+	m, _, _, clip := setup(t)
 	press(t, m, "/")
 	if m.mode != modeSearchInput || m.search.Shown() != 2 {
 		t.Fatalf("mode=%v shown=%d", m.mode, m.search.Shown())
 	}
 
-	// Letters go to the query, never to commands (d would delete, q would quit).
-	typeText(t, m, "dpass")
-	if m.mode != modeSearchInput || len(ssm.dels) != 0 {
-		t.Fatalf("command fired while typing: mode=%v dels=%v", m.mode, ssm.dels)
+	// Letters go to the query, never to commands (r would reload).
+	typeText(t, m, "dpassr")
+	if m.mode != modeSearchInput || m.cur().loading {
+		t.Fatalf("command fired while typing: mode=%v loading=%v", m.mode, m.cur().loading)
 	}
 	if m.search.Shown() != 1 || m.selectedKey() != "/app/db/password" {
 		t.Fatalf("shown=%d selected=%q", m.search.Shown(), m.selectedKey())

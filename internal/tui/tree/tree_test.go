@@ -86,19 +86,6 @@ func TestSelectExpandsParents(t *testing.T) {
 	}
 }
 
-func TestCurrentDir(t *testing.T) {
-	m := New()
-	m.SetHeight(20)
-	m.SetItems([]string{"/a/b"})
-	if d := m.CurrentDir(); d != "/a/" {
-		t.Errorf("on dir: %q", d)
-	}
-	m.Move(1)
-	if d := m.CurrentDir(); d != "/a/" {
-		t.Errorf("on leaf: %q", d)
-	}
-}
-
 func TestScrollKeepsCursorVisible(t *testing.T) {
 	m := New()
 	m.SetHeight(2)
