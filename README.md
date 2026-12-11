@@ -57,6 +57,8 @@ s1m only needs read access:
 | `h` / `l`       | Collapse / expand                      |
 | `Tab`           | Switch between SSM and Secrets Manager |
 | `/`             | Search                                 |
+| `J` / `K`       | Scroll the value down / up             |
+| `Ctrl+f` / `Ctrl+b` | Scroll the value a page down / up  |
 | `v`             | Reveal / hide a masked value           |
 | `c`             | Copy the value                         |
 | `y`             | Copy the name                          |

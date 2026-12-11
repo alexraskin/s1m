@@ -109,7 +109,7 @@ func (m *Model) helpView() string {
 	case modeSearchInput:
 		return dimStyle.Render("type to filter • ↑/↓ ctrl+n/p move • ctrl+u clear • ctrl+w delete word • enter/esc results • tab switch backend")
 	case modeSearchNav:
-		return dimStyle.Render("j/k move • v reveal • c copy value • y copy name • / or i edit query • enter/esc go to item in tree • q quit")
+		return dimStyle.Render("j/k move • J/K ctrl+f/b scroll value • v reveal • c copy value • y copy name • / or i edit query • enter/esc go to item in tree • q quit")
 	}
 	return m.help.View(m.keys)
 }
@@ -171,7 +171,11 @@ func (m *Model) leftPane(d dims) string {
 }
 
 func (m *Model) valuePane(d dims) string {
-	return panel("Value", m.value.View(), d.rightW, d.valueH, colorBorder)
+	title := "Value"
+	if m.value.TotalLineCount() > m.value.VisibleLineCount() {
+		title += fmt.Sprintf(" %d%% (J/K)", int(m.value.ScrollPercent()*100))
+	}
+	return panel(title, m.value.View(), d.rightW, d.valueH, colorBorder)
 }
 
 func (m *Model) infoPane(d dims) string {

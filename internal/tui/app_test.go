@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -351,5 +352,35 @@ func TestSupersededLoadIsDropped(t *testing.T) {
 	drive(t, m, fresh)
 	if b := m.cur(); b.loading || len(b.items) != 2 {
 		t.Fatalf("fresh load did not finish: %+v", b.items)
+	}
+}
+
+func TestValueScrolls(t *testing.T) {
+	m, _, sm, _ := setup(t)
+	var long []string
+	for i := range 100 {
+		long = append(long, fmt.Sprintf("line %d", i))
+	}
+	sm.values["prod/api"] = strings.Join(long, "\n")
+	sm.items[0].Sensitive = false
+	press(t, m, "tab", "G")
+	if m.value.YOffset() != 0 || !strings.Contains(m.valuePane(m.dims()), "0% (J/K)") {
+		t.Fatalf("long value should start at top with a scroll hint: offset=%d", m.value.YOffset())
+	}
+	press(t, m, "J", "J")
+	if m.value.YOffset() != 2 || m.selectedKey() != "prod/api" {
+		t.Fatalf("J should scroll the value, not the tree: offset=%d selected=%q", m.value.YOffset(), m.selectedKey())
+	}
+	press(t, m, "K")
+	if m.value.YOffset() != 1 {
+		t.Fatalf("K: offset=%d", m.value.YOffset())
+	}
+
+	// Also while moving through search results.
+	press(t, m, "/", "enter")
+	_, cmd := m.Update(tea.KeyPressMsg{Code: 'f', Mod: tea.ModCtrl})
+	drive(t, m, cmd)
+	if m.mode != modeSearchNav || m.value.YOffset() <= 1 {
+		t.Fatalf("ctrl+f in search: mode=%v offset=%d", m.mode, m.value.YOffset())
 	}
 }

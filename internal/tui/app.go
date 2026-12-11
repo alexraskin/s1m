@@ -320,6 +320,8 @@ func (m *Model) handleBrowseKey(msg tea.KeyPressMsg) tea.Cmd {
 		m.help.ShowAll = !m.help.ShowAll
 		m.layout()
 		return nil
+	case m.scrollValue(msg):
+		return nil
 	case key.Matches(msg, k.Down):
 		t.Move(1)
 	case key.Matches(msg, k.Up):
@@ -409,6 +411,24 @@ func (m *Model) startSearch() tea.Cmd {
 	return tea.Batch(m.search.Input.Focus(), m.onSelect())
 }
 
+// scrollValue scrolls the value pane, which otherwise never sees a key.
+func (m *Model) scrollValue(msg tea.KeyPressMsg) bool {
+	k := m.keys
+	switch {
+	case key.Matches(msg, k.ValueDown):
+		m.value.ScrollDown(1)
+	case key.Matches(msg, k.ValueUp):
+		m.value.ScrollUp(1)
+	case key.Matches(msg, k.ValuePgDn):
+		m.value.PageDown()
+	case key.Matches(msg, k.ValuePgUp):
+		m.value.PageUp()
+	default:
+		return false
+	}
+	return true
+}
+
 // moveSearch handles result-list motion shared by both search modes.
 func (m *Model) moveSearch(msg tea.KeyPressMsg, vim bool) bool {
 	k := m.keys
@@ -449,6 +469,8 @@ func (m *Model) handleSearchInputKey(msg tea.KeyPressMsg) tea.Cmd {
 func (m *Model) handleSearchNavKey(msg tea.KeyPressMsg) tea.Cmd {
 	k := m.keys
 	switch {
+	case m.scrollValue(msg):
+		return nil
 	case m.moveSearch(msg, true):
 		return m.onSelect()
 	case key.Matches(msg, k.Search), msg.String() == "i":
