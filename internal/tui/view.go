@@ -44,6 +44,7 @@ func (m *Model) layout() {
 	for _, b := range m.backends {
 		b.tree.SetHeight(d.bodyH - 2)
 	}
+	m.search.SetSize(d.leftW-2, d.bodyH-2)
 	innerW, innerH := d.rightW-2, d.valueH-2
 	m.value.SetWidth(innerW)
 	m.value.SetHeight(innerH)
@@ -129,6 +130,10 @@ func (m *Model) helpView() string {
 		return dimStyle.Render("j/k move • 1-9/enter select • esc cancel")
 	case modeConfirm:
 		return dimStyle.Render("y confirm • any other key cancels")
+	case modeSearchInput:
+		return dimStyle.Render("type to filter • ↑/↓ ctrl+n/p move • ctrl+u clear • ctrl+w delete word • enter/esc results • tab switch backend")
+	case modeSearchNav:
+		return dimStyle.Render("j/k move • v reveal • c copy value • y copy name • / or i edit query • enter/esc go to item in tree • q quit")
 	}
 	return m.help.View(m.keys)
 }
@@ -166,6 +171,12 @@ func (m *Model) leftPane(d dims) string {
 	title := b.store.Label()
 	var body string
 	switch {
+	case m.mode.searching():
+		title = fmt.Sprintf("%s %d/%d", title, m.search.Shown(), m.search.Total())
+		if b.loading {
+			title += " (loading…)"
+		}
+		body = m.search.View(d.leftW-2, m.mode == modeSearchNav)
 	case b.loading && !b.loaded:
 		body = dimStyle.Render("loading…")
 	case b.loaded && len(b.items) == 0:
@@ -174,7 +185,7 @@ func (m *Model) leftPane(d dims) string {
 		body = b.tree.View(d.leftW-2, m.mode == modeBrowse)
 	}
 	border := colorBorder
-	if m.mode == modeBrowse {
+	if m.mode == modeBrowse || m.mode.searching() {
 		border = colorFocus
 	}
 	return panel(title, body, d.leftW, d.bodyH, border)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -76,7 +77,7 @@ func drive(t *testing.T, m *Model, cmd tea.Cmd) {
 		if c == nil {
 			continue
 		}
-		switch msg := c().(type) {
+		switch msg := runQuick(c).(type) {
 		case nil:
 		case tea.BatchMsg:
 			queue = append(queue, msg...)
@@ -84,6 +85,18 @@ func drive(t *testing.T, m *Model, cmd tea.Cmd) {
 			_, next := m.Update(msg)
 			queue = append(queue, next)
 		}
+	}
+}
+
+// runQuick runs a command, giving up on slow ones (cursor blink timers).
+func runQuick(c tea.Cmd) tea.Msg {
+	ch := make(chan tea.Msg, 1)
+	go func() { ch <- c() }()
+	select {
+	case msg := <-ch:
+		return msg
+	case <-time.After(50 * time.Millisecond):
+		return nil
 	}
 }
 
@@ -257,5 +270,66 @@ func TestViewFitsWindow(t *testing.T) {
 		if len(lines) > size[1] {
 			t.Errorf("%v: %d lines", size, len(lines))
 		}
+	}
+}
+
+func typeText(t *testing.T, m *Model, s string) {
+	t.Helper()
+	for _, r := range s {
+		_, cmd := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+		drive(t, m, cmd)
+	}
+}
+
+func TestSearchFlow(t *testing.T) {
+	m, ssm, _, clip := setup(t)
+	press(t, m, "/")
+	if m.mode != modeSearchInput || m.search.Shown() != 2 {
+		t.Fatalf("mode=%v shown=%d", m.mode, m.search.Shown())
+	}
+
+	// Letters go to the query, never to commands (d would delete, q would quit).
+	typeText(t, m, "dpass")
+	if m.mode != modeSearchInput || len(ssm.dels) != 0 {
+		t.Fatalf("command fired while typing: mode=%v dels=%v", m.mode, ssm.dels)
+	}
+	if m.search.Shown() != 1 || m.selectedKey() != "/app/db/password" {
+		t.Fatalf("shown=%d selected=%q", m.search.Shown(), m.selectedKey())
+	}
+	if !strings.Contains(m.leftPane(m.dims()), "ssm 1/2") {
+		t.Error("title should show match counts")
+	}
+
+	press(t, m, "esc")
+	if m.mode != modeSearchNav {
+		t.Fatalf("esc should switch to results, mode=%v", m.mode)
+	}
+	press(t, m, "c")
+	if (*clip)[len(*clip)-1] != "hunter2" {
+		t.Fatalf("copy from results: %v", *clip)
+	}
+
+	press(t, m, "esc")
+	if m.mode != modeBrowse || m.search.Input.Value() != "" {
+		t.Fatalf("mode=%v query=%q", m.mode, m.search.Input.Value())
+	}
+	if m.selectedKey() != "/app/db/password" {
+		t.Fatalf("tree should land on the match, got %q", m.selectedKey())
+	}
+}
+
+func TestSearchSwitchBackendRequeries(t *testing.T) {
+	m, _, _, _ := setup(t)
+	press(t, m, "/")
+	typeText(t, m, "api")
+	if m.search.Shown() != 0 {
+		t.Fatalf("SSM should have no match, shown=%d", m.search.Shown())
+	}
+	press(t, m, "tab")
+	if m.mode != modeSearchInput || m.search.Shown() != 1 || m.selectedKey() != "prod/api" {
+		t.Fatalf("mode=%v shown=%d selected=%q", m.mode, m.search.Shown(), m.selectedKey())
+	}
+	if it := m.selected(); it.Value == nil {
+		t.Fatal("selected secret should be fetched")
 	}
 }

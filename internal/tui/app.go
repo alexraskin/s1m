@@ -15,6 +15,7 @@ import (
 	"github.com/atotto/clipboard"
 
 	"github.com/YumaFuu/s1m/internal/store"
+	"github.com/YumaFuu/s1m/internal/tui/searchview"
 	"github.com/YumaFuu/s1m/internal/tui/tree"
 )
 
@@ -27,7 +28,11 @@ const (
 	modeCreateType
 	modeCreateValue
 	modeConfirm
+	modeSearchInput // typing a query
+	modeSearchNav   // moving through results
 )
+
+func (m mode) searching() bool { return m == modeSearchInput || m == modeSearchNav }
 
 type statusKind int
 
@@ -94,6 +99,7 @@ type Model struct {
 	// pendingSelect is applied once the active backend finishes reloading.
 	pendingSelect string
 
+	search searchview.Model
 	value  viewport.Model
 	editor textarea.Model
 	name   textinput.Model
@@ -116,6 +122,7 @@ func New(ctx context.Context, stores []store.Store, active int) *Model {
 		value:          viewport.New(),
 		editor:         textarea.New(),
 		name:           textinput.New(),
+		search:         searchview.New(),
 		help:           help.New(),
 		keys:           defaultKeys(),
 		writeClipboard: clipboard.WriteAll,
@@ -143,7 +150,12 @@ func (m *Model) writer() (store.Writer, bool) {
 	return w, ok
 }
 
-func (m *Model) selectedKey() string { return m.cur().tree.SelectedKey() }
+func (m *Model) selectedKey() string {
+	if m.mode.searching() {
+		return m.search.Selected()
+	}
+	return m.cur().tree.SelectedKey()
+}
 
 func (m *Model) selected() *store.Item { return m.cur().item(m.selectedKey()) }
 
@@ -238,6 +250,9 @@ func (m *Model) handleItems(msg itemsLoadedMsg) tea.Cmd {
 		m.status = "" // drop "Loading…"
 	}
 	b.tree.SetItems(b.names())
+	if msg.backend == m.active && m.mode.searching() {
+		m.search.SetNames(b.names())
+	}
 	if msg.backend == m.active && m.pendingSelect != "" {
 		b.tree.Select(m.pendingSelect)
 		m.pendingSelect = ""
@@ -322,6 +337,12 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 		}
 		return nil
 
+	case modeSearchInput:
+		return m.handleSearchInputKey(msg)
+
+	case modeSearchNav:
+		return m.handleSearchNavKey(msg)
+
 	case modeConfirm:
 		m.mode = modeBrowse
 		m.role = roleNone
@@ -368,6 +389,8 @@ func (m *Model) handleBrowseKey(msg tea.KeyPressMsg) tea.Cmd {
 		t.Collapse()
 	case key.Matches(msg, k.SwitchBackend):
 		return m.switchBackend()
+	case key.Matches(msg, k.Search):
+		return m.startSearch()
 	case key.Matches(msg, k.Reload):
 		m.setStatus(statusInfo, "Reloading %s…", b.store.Label())
 		return m.reload(m.active)
@@ -402,6 +425,9 @@ func (m *Model) switchBackend() tea.Cmd {
 	m.shownKey = "\x00"
 	m.layout()
 	b := m.cur()
+	if m.mode.searching() {
+		m.search.SetNames(b.names())
+	}
 	if !b.loaded && !b.loading {
 		m.setStatus(statusInfo, "Loading %s…", b.store.Label())
 		return m.reload(m.active)
@@ -529,6 +555,90 @@ func (m *Model) updateInputs(msg tea.Msg) tea.Cmd {
 		m.editor, cmd = m.editor.Update(msg)
 	case modeCreateName:
 		m.name, cmd = m.name.Update(msg)
+	case modeSearchInput:
+		cmd = m.search.Update(msg)
 	}
 	return cmd
+}
+
+func (m *Model) startSearch() tea.Cmd {
+	m.mode = modeSearchInput
+	m.search.SetNames(m.cur().names())
+	m.layout()
+	return tea.Batch(m.search.Input.Focus(), m.onSelect())
+}
+
+// moveSearch handles result-list motion shared by both search modes.
+func (m *Model) moveSearch(msg tea.KeyPressMsg, vim bool) bool {
+	k := m.keys
+	switch s := msg.String(); {
+	case s == "down" || s == "ctrl+n" || (vim && key.Matches(msg, k.Down)):
+		m.search.Move(1)
+	case s == "up" || s == "ctrl+p" || (vim && key.Matches(msg, k.Up)):
+		m.search.Move(-1)
+	case s == "pgdown" || (vim && key.Matches(msg, k.HalfDown)):
+		m.search.HalfPage(1)
+	case s == "pgup" || (vim && key.Matches(msg, k.HalfUp)):
+		m.search.HalfPage(-1)
+	case vim && key.Matches(msg, k.Top):
+		m.search.Top()
+	case vim && key.Matches(msg, k.Bottom):
+		m.search.Bottom()
+	default:
+		return false
+	}
+	return true
+}
+
+func (m *Model) handleSearchInputKey(msg tea.KeyPressMsg) tea.Cmd {
+	switch {
+	case msg.String() == "esc" || msg.String() == "enter":
+		m.mode = modeSearchNav
+		m.search.Input.Blur()
+		return m.onSelect()
+	case key.Matches(msg, m.keys.SwitchBackend):
+		return m.switchBackend()
+	case m.moveSearch(msg, false):
+		return m.onSelect()
+	}
+	cmd := m.search.Update(msg)
+	return tea.Batch(cmd, m.onSelect())
+}
+
+func (m *Model) handleSearchNavKey(msg tea.KeyPressMsg) tea.Cmd {
+	k := m.keys
+	switch {
+	case m.moveSearch(msg, true):
+		return m.onSelect()
+	case key.Matches(msg, k.Search), msg.String() == "i":
+		m.mode = modeSearchInput
+		return m.search.Input.Focus()
+	case msg.String() == "esc", msg.String() == "enter":
+		// Leave search and land on the selected item in the tree.
+		sel := m.search.Selected()
+		m.search.Clear()
+		m.mode = modeBrowse
+		m.layout()
+		if sel != "" {
+			m.cur().tree.Select(sel)
+		}
+		return m.onSelect()
+	case key.Matches(msg, k.Quit):
+		return tea.Quit
+	case key.Matches(msg, k.Help):
+		m.help.ShowAll = !m.help.ShowAll
+		m.layout()
+	case key.Matches(msg, k.SwitchBackend):
+		return m.switchBackend()
+	case key.Matches(msg, k.Reveal):
+		m.revealed = !m.revealed
+		m.refreshPreview()
+	case key.Matches(msg, k.CopyName):
+		if it := m.selected(); it != nil {
+			return copyCmd(m.writeClipboard, "name "+it.Name, it.Name)
+		}
+	case key.Matches(msg, k.CopyValue):
+		return m.copyValue()
+	}
+	return nil
 }
