@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -15,7 +16,7 @@ import (
 
 const (
 	mask       = "***************"
-	infoHeight = 6
+	infoHeight = 7
 )
 
 type dims struct {
@@ -83,7 +84,7 @@ func fmtTime(t *time.Time) string {
 	return t.Local().Format("2006-01-02 15:04:05 MST")
 }
 
-func infoLines(it *store.Item) string {
+func infoLines(it *store.Item, tags string) string {
 	if it == nil {
 		return ""
 	}
@@ -94,6 +95,7 @@ func infoLines(it *store.Item) string {
 			row("ARN", it.ARN),
 			row("Description", it.Description),
 			row("LastChanged", fmtTime(it.LastModified)),
+			row("Tags", tags),
 		}, "\n")
 	}
 	return strings.Join([]string{
@@ -101,7 +103,33 @@ func infoLines(it *store.Item) string {
 		row("Type", it.Type),
 		row("Version", it.Version),
 		row("LastModified", fmtTime(it.LastModified)),
+		row("Tags", tags),
 	}, "\n")
+}
+
+// tagsText renders tags as sorted key=value pairs on one line.
+func (m *Model) tagsText(it *store.Item) string {
+	b := m.cur()
+	switch {
+	case it == nil:
+		return ""
+	case it.Tags != nil && len(it.Tags) == 0:
+		return dimStyle.Render("none")
+	case it.Tags != nil:
+		keys := make([]string, 0, len(it.Tags))
+		for k := range it.Tags {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		pairs := make([]string, len(keys))
+		for i, k := range keys {
+			pairs[i] = k + "=" + it.Tags[k]
+		}
+		return strings.Join(pairs, ", ")
+	case b.tagErr[it.Name] != "":
+		return errStyle.Render("unavailable: " + b.tagErr[it.Name])
+	}
+	return dimStyle.Render("loading…")
 }
 
 func (m *Model) helpView() string {
@@ -179,7 +207,8 @@ func (m *Model) valuePane(d dims) string {
 }
 
 func (m *Model) infoPane(d dims) string {
-	return panel("Info", infoLines(m.cur().item(m.shownKey)), d.rightW, infoHeight, colorBorder)
+	it := m.cur().item(m.shownKey)
+	return panel("Info", infoLines(it, m.tagsText(it)), d.rightW, infoHeight, colorBorder)
 }
 
 func (m *Model) View() tea.View {

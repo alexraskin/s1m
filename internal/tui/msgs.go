@@ -26,6 +26,13 @@ type valueLoadedMsg struct {
 	copyAfter bool
 }
 
+type tagsLoadedMsg struct {
+	backend int
+	name    string
+	tags    map[string]string
+	err     error
+}
+
 type copiedMsg struct {
 	label string
 	text  string
@@ -78,6 +85,13 @@ func fetchCmd(ctx context.Context, idx int, s store.Store, it store.Item, copyAf
 	return func() tea.Msg {
 		v, err := s.Value(ctx, it)
 		return valueLoadedMsg{backend: idx, name: it.Name, value: v, err: err, copyAfter: copyAfter}
+	}
+}
+
+func tagsCmd(ctx context.Context, idx int, t store.Tagger, it store.Item) tea.Cmd {
+	return func() tea.Msg {
+		tags, err := t.Tags(ctx, it)
+		return tagsLoadedMsg{backend: idx, name: it.Name, tags: tags, err: err}
 	}
 }
 

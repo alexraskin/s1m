@@ -9,6 +9,8 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/aws/smithy-go"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/alexraskin/s1m/internal/store"
 )
@@ -67,7 +69,7 @@ func drive(t *testing.T, m *Model, cmd tea.Cmd) {
 		case nil:
 		case tea.BatchMsg:
 			queue = append(queue, msg...)
-		case itemsPageMsg, valueLoadedMsg, copiedMsg:
+		case itemsPageMsg, valueLoadedMsg, tagsLoadedMsg, copiedMsg:
 			_, next := m.Update(msg)
 			queue = append(queue, next)
 		}
@@ -382,5 +384,74 @@ func TestValueScrolls(t *testing.T) {
 	drive(t, m, cmd)
 	if m.mode != modeSearchNav || m.value.YOffset() <= 1 {
 		t.Fatalf("ctrl+f in search: mode=%v offset=%d", m.mode, m.value.YOffset())
+	}
+}
+
+type taggedStore struct {
+	*fakeStore
+	tags  map[string]map[string]string
+	err   error
+	calls int
+}
+
+func (s *taggedStore) Tags(_ context.Context, it store.Item) (map[string]string, error) {
+	s.calls++
+	if s.err != nil {
+		return nil, s.err
+	}
+	if t, ok := s.tags[it.Name]; ok {
+		return t, nil
+	}
+	return map[string]string{}, nil
+}
+
+func infoText(m *Model) string { return ansi.Strip(m.infoPane(m.dims())) }
+
+func TestTagsShownInInfo(t *testing.T) {
+	ssm, sm := newFakes()
+	ts := &taggedStore{fakeStore: ssm, tags: map[string]map[string]string{
+		"/app/db/password": {"team": "core", "env": "prod"},
+	}}
+	sm.items[0].Tags = map[string]string{"owner": "api"} // from the listing
+	m := New(context.Background(), []store.Store{ts, sm}, 0)
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	drive(t, m, m.Init())
+
+	press(t, m, "G") // /app/db/password
+	if got := infoText(m); !strings.Contains(got, "env=prod, team=core") {
+		t.Fatalf("lazy tags not shown sorted:\n%s", got)
+	}
+	press(t, m, "k") // /app/db/host has no tags
+	if got := infoText(m); !strings.Contains(got, "none") {
+		t.Fatalf("untagged item should say none:\n%s", got)
+	}
+	press(t, m, "j")
+	if ts.calls != 2 {
+		t.Fatalf("tags should be fetched once per item, got %d calls", ts.calls)
+	}
+
+	press(t, m, "tab", "G")
+	if got := infoText(m); !strings.Contains(got, "owner=api") {
+		t.Fatalf("listed tags not shown:\n%s", got)
+	}
+}
+
+func TestTagsErrorStaysInInfo(t *testing.T) {
+	ssm, sm := newFakes()
+	ts := &taggedStore{fakeStore: ssm, err: &smithy.GenericAPIError{Code: "AccessDeniedException"}}
+	m := New(context.Background(), []store.Store{ts, sm}, 0)
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	drive(t, m, m.Init())
+
+	press(t, m, "G")
+	if got := infoText(m); !strings.Contains(got, "unavailable: AccessDeniedException") {
+		t.Fatalf("tag error not shown:\n%s", got)
+	}
+	if m.statusKind == statusErr {
+		t.Fatalf("tag errors should not take over the status line: %q", m.status)
+	}
+	press(t, m, "k", "j")
+	if ts.calls != 2 {
+		t.Fatalf("failed lookups should not retry on every selection, got %d calls", ts.calls)
 	}
 }

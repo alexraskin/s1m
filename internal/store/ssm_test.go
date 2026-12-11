@@ -15,6 +15,7 @@ type fakeSSM struct {
 	calls  int
 	values map[string]string
 	got    []*ssm.GetParameterInput
+	tags   map[string][]types.Tag
 }
 
 func (f *fakeSSM) DescribeParameters(_ context.Context, in *ssm.DescribeParametersInput, _ ...func(*ssm.Options)) (*ssm.DescribeParametersOutput, error) {
@@ -104,5 +105,28 @@ func TestSSMValue(t *testing.T) {
 	cached := "c"
 	if v, _ := s.Value(ctx, Item{Name: "/x", Value: &cached}); v != "c" || len(f.got) != 1 {
 		t.Fatalf("loaded value should not refetch: v=%q calls=%d", v, len(f.got))
+	}
+}
+
+func (f *fakeSSM) ListTagsForResource(_ context.Context, in *ssm.ListTagsForResourceInput, _ ...func(*ssm.Options)) (*ssm.ListTagsForResourceOutput, error) {
+	if in.ResourceType != types.ResourceTypeForTaggingParameter {
+		panic("expected parameter resource type")
+	}
+	return &ssm.ListTagsForResourceOutput{TagList: f.tags[aws.ToString(in.ResourceId)]}, nil
+}
+
+func TestSSMTags(t *testing.T) {
+	f := &fakeSSM{tags: map[string][]types.Tag{
+		"/db/pass": {{Key: aws.String("env"), Value: aws.String("prod")}},
+	}}
+	s := &SSM{api: f}
+	ctx := context.Background()
+
+	tags, err := s.Tags(ctx, Item{Name: "/db/pass"})
+	if err != nil || len(tags) != 1 || tags["env"] != "prod" {
+		t.Fatalf("tags=%v err=%v", tags, err)
+	}
+	if tags, _ := s.Tags(ctx, Item{Name: "/untagged"}); tags == nil || len(tags) != 0 {
+		t.Fatalf("untagged should be an empty, non-nil map: %#v", tags)
 	}
 }

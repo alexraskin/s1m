@@ -35,7 +35,8 @@ func (f *fakeSM) GetSecretValue(_ context.Context, in *secretsmanager.GetSecretV
 
 func TestSecretsManagerList(t *testing.T) {
 	f := &fakeSM{pages: [][]types.SecretListEntry{
-		{{Name: aws.String("prod/db"), ARN: aws.String("arn:db"), Description: aws.String("database")}},
+		{{Name: aws.String("prod/db"), ARN: aws.String("arn:db"), Description: aws.String("database"),
+			Tags: []types.Tag{{Key: aws.String("team"), Value: aws.String("core")}}}},
 		{{Name: aws.String("dev/db"), ARN: aws.String("arn:dev")}},
 	}}
 	s := &SecretsManager{api: f}
@@ -49,6 +50,9 @@ func TestSecretsManagerList(t *testing.T) {
 	}
 	if items[0].Description != "database" || items[1].Name != "dev/db" {
 		t.Fatalf("bad items: %+v", items)
+	}
+	if items[0].Tags["team"] != "core" || items[1].Tags == nil || len(items[1].Tags) != 0 {
+		t.Fatalf("tags should come from the listing, empty when untagged: %#v %#v", items[0].Tags, items[1].Tags)
 	}
 	for _, it := range items {
 		if it.Value != nil || !it.Sensitive || it.Kind != KindSecretsManager {

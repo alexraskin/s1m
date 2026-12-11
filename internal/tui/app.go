@@ -3,6 +3,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 
@@ -11,6 +12,7 @@ import (
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"github.com/atotto/clipboard"
+	"github.com/aws/smithy-go"
 
 	"github.com/alexraskin/s1m/internal/store"
 	"github.com/alexraskin/s1m/internal/tui/searchview"
@@ -51,6 +53,16 @@ type backend struct {
 	// First loads stream straight into items instead.
 	incoming []store.Item
 	fetching map[string]bool
+	// Tag lookups for backends that implement store.Tagger, by item name.
+	fetchingTags map[string]bool
+	tagErr       map[string]string
+}
+
+// resetFetches forgets in-flight and failed lookups, e.g. after the items are replaced.
+func (b *backend) resetFetches() {
+	b.fetching = map[string]bool{}
+	b.fetchingTags = map[string]bool{}
+	b.tagErr = map[string]string{}
 }
 
 func (b *backend) setItems(items []store.Item) {
@@ -123,11 +135,11 @@ func New(ctx context.Context, stores []store.Store, active int) *Model {
 	}
 	for _, s := range stores {
 		m.backends = append(m.backends, &backend{
-			store:    s,
-			index:    map[string]int{},
-			tree:     tree.New(),
-			fetching: map[string]bool{},
+			store: s,
+			index: map[string]int{},
+			tree:  tree.New(),
 		})
+		m.backends[len(m.backends)-1].resetFetches()
 	}
 	m.value.SoftWrap = true
 	return m
@@ -163,12 +175,12 @@ func (m *Model) reload(idx int) tea.Cmd {
 	b.incoming = nil
 	if b.streaming() {
 		b.setItems(nil)
-		b.fetching = map[string]bool{}
+		b.resetFetches()
 	}
 	return nextPageCmd(idx, b.gen, startList(ctx, b.store))
 }
 
-// onSelect refreshes the preview and fetches the selected value if needed.
+// onSelect refreshes the preview and fetches the selected value and tags if needed.
 func (m *Model) onSelect() tea.Cmd {
 	key := m.selectedKey()
 	if key != m.shownKey {
@@ -179,12 +191,43 @@ func (m *Model) onSelect() tea.Cmd {
 	m.refreshPreview()
 
 	it := m.selected()
-	b := m.cur()
-	if it == nil || it.Value != nil || b.fetching[it.Name] {
+	if it == nil {
 		return nil
 	}
-	b.fetching[it.Name] = true
-	return fetchCmd(m.ctx, m.active, b.store, *it, false)
+	b := m.cur()
+	var cmds []tea.Cmd
+	if it.Value == nil && !b.fetching[it.Name] {
+		b.fetching[it.Name] = true
+		cmds = append(cmds, fetchCmd(m.ctx, m.active, b.store, *it, false))
+	}
+	if t, ok := b.store.(store.Tagger); ok && it.Tags == nil && !b.fetchingTags[it.Name] && b.tagErr[it.Name] == "" {
+		b.fetchingTags[it.Name] = true
+		cmds = append(cmds, tagsCmd(m.ctx, m.active, t, *it))
+	}
+	return tea.Batch(cmds...)
+}
+
+func (m *Model) handleTags(msg tagsLoadedMsg) {
+	b := m.backends[msg.backend]
+	delete(b.fetchingTags, msg.name)
+	if msg.err != nil {
+		// Shown in the info box rather than the status line, so a missing
+		// permission doesn't flash an error on every selection.
+		b.tagErr[msg.name] = errCode(msg.err)
+		return
+	}
+	if it := b.item(msg.name); it != nil {
+		it.Tags = msg.tags
+	}
+}
+
+// errCode shortens AWS errors to their code, e.g. "AccessDeniedException".
+func errCode(err error) string {
+	var api smithy.APIError
+	if errors.As(err, &api) {
+		return api.ErrorCode()
+	}
+	return err.Error()
 }
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -199,6 +242,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case valueLoadedMsg:
 		return m, m.handleValue(msg)
+
+	case tagsLoadedMsg:
+		m.handleTags(msg)
+		return m, nil
 
 	case copiedMsg:
 		if msg.err != nil {
@@ -245,7 +292,7 @@ func (m *Model) handlePage(msg itemsPageMsg) tea.Cmd {
 			items := b.items
 			if !b.streaming() {
 				items = b.incoming
-				b.fetching = map[string]bool{}
+				b.resetFetches()
 			}
 			b.incoming = nil
 			sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })

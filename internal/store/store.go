@@ -24,6 +24,8 @@ type Item struct {
 	LastModified *time.Time
 	ARN          string
 	Description  string
+	// Tags is nil until loaded; an empty map means the item has no tags.
+	Tags map[string]string
 }
 
 // Store is a read-only view over a backend.
@@ -35,4 +37,9 @@ type Store interface {
 	List(ctx context.Context, page func([]Item) error) error
 	// Value returns the item's value, fetching it if the item does not carry one.
 	Value(ctx context.Context, it Item) (string, error)
+}
+
+// Tagger is implemented by backends whose listing does not include tags.
+type Tagger interface {
+	Tags(ctx context.Context, it Item) (map[string]string, error)
 }

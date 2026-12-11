@@ -6,6 +6,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
+	"github.com/aws/aws-sdk-go-v2/service/secretsmanager/types"
 )
 
 // ErrBinarySecret is returned for secrets stored as SecretBinary, which s1m does not display.
@@ -51,6 +52,7 @@ func (s *SecretsManager) List(ctx context.Context, page func([]Item) error) erro
 				LastModified: e.LastChangedDate,
 				ARN:          aws.ToString(e.ARN),
 				Description:  aws.ToString(e.Description),
+				Tags:         tagMap(e.Tags),
 			})
 		}
 		if err := page(items); err != nil {
@@ -76,4 +78,12 @@ func (s *SecretsManager) Value(ctx context.Context, it Item) (string, error) {
 		return "", ErrBinarySecret
 	}
 	return *out.SecretString, nil
+}
+
+func tagMap(tags []types.Tag) map[string]string {
+	m := make(map[string]string, len(tags))
+	for _, t := range tags {
+		m[aws.ToString(t.Key)] = aws.ToString(t.Value)
+	}
+	return m
 }

@@ -44,7 +44,7 @@ Credentials and region come from the standard AWS chain (`AWS_PROFILE`, `AWS_REG
 
 s1m only needs read access:
 
-* SSM: `ssm:DescribeParameters`, `ssm:GetParameter`
+* SSM: `ssm:DescribeParameters`, `ssm:GetParameter`, and `ssm:ListTagsForResource` for tags (optional)
 * Secrets Manager: `secretsmanager:ListSecrets`, `secretsmanager:GetSecretValue`
 * `kms:Decrypt` on the keys behind SecureStrings and secrets encrypted with a customer-managed key
 

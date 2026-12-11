@@ -13,6 +13,7 @@ import (
 type ssmAPI interface {
 	ssm.DescribeParametersAPIClient
 	GetParameter(ctx context.Context, in *ssm.GetParameterInput, opts ...func(*ssm.Options)) (*ssm.GetParameterOutput, error)
+	ListTagsForResource(ctx context.Context, in *ssm.ListTagsForResourceInput, opts ...func(*ssm.Options)) (*ssm.ListTagsForResourceOutput, error)
 }
 
 // SSM is a read-only view of Systems Manager Parameter Store. Listing returns metadata only, 50 per
@@ -21,7 +22,10 @@ type SSM struct {
 	api ssmAPI
 }
 
-var _ Store = (*SSM)(nil)
+var (
+	_ Store  = (*SSM)(nil)
+	_ Tagger = (*SSM)(nil)
+)
 
 func NewSSM(cfg aws.Config) *SSM {
 	return &SSM{api: ssm.NewFromConfig(cfg)}
@@ -75,4 +79,20 @@ func (s *SSM) Value(ctx context.Context, it Item) (string, error) {
 		return "", errors.New("parameter missing from response")
 	}
 	return aws.ToString(out.Parameter.Value), nil
+}
+
+// Tags makes one call per parameter; DescribeParameters does not return them.
+func (s *SSM) Tags(ctx context.Context, it Item) (map[string]string, error) {
+	out, err := s.api.ListTagsForResource(ctx, &ssm.ListTagsForResourceInput{
+		ResourceType: types.ResourceTypeForTaggingParameter,
+		ResourceId:   aws.String(it.Name),
+	})
+	if err != nil {
+		return nil, err
+	}
+	m := make(map[string]string, len(out.TagList))
+	for _, t := range out.TagList {
+		m[aws.ToString(t.Key)] = aws.ToString(t.Value)
+	}
+	return m, nil
 }
