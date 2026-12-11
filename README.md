@@ -19,7 +19,8 @@ A TUI for AWS Parameter Store and Secrets Manager.
 * Browse SSM parameters and Secrets Manager secrets as a tree (`Tab` to switch)
 * Fuzzy search with fzf syntax
 * Read-only: s1m never creates, changes or deletes anything
-* Secrets Manager values are fetched only when you select a secret, and JSON is pretty-printed
+* JSON secrets are pretty-printed
+* Built for large accounts: the list fills in page by page, and values are fetched only when you select an item
 * Copy the value or name of a parameter or secret
 
 ## Installation
@@ -43,7 +44,7 @@ Credentials and region come from the standard AWS chain (`AWS_PROFILE`, `AWS_REG
 
 s1m only needs read access:
 
-* SSM: `ssm:GetParametersByPath`
+* SSM: `ssm:DescribeParameters`, `ssm:GetParameter`
 * Secrets Manager: `secretsmanager:ListSecrets`, `secretsmanager:GetSecretValue`
 * `kms:Decrypt` on the keys behind SecureStrings and secrets encrypted with a customer-managed key
 

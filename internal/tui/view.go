@@ -118,7 +118,10 @@ func (m *Model) header() string {
 	parts := []string{appNameStyle.Render("s1m")}
 	for i, b := range m.backends {
 		label := b.store.Label()
-		if b.loaded {
+		switch {
+		case b.loading && b.pending() > 0:
+			label += fmt.Sprintf(" (%d…)", b.pending())
+		case b.loaded:
 			label += fmt.Sprintf(" (%d)", len(b.items))
 		}
 		if i == m.active {
@@ -153,9 +156,9 @@ func (m *Model) leftPane(d dims) string {
 			title += " (loading…)"
 		}
 		body = m.search.View(d.leftW-2, m.mode == modeSearchNav)
-	case b.loading && !b.loaded:
+	case b.loading && len(b.items) == 0:
 		body = dimStyle.Render("loading…")
-	case b.loaded && len(b.items) == 0:
+	case len(b.items) == 0:
 		body = dimStyle.Render("nothing here")
 	default:
 		body = b.tree.View(d.leftW-2, m.mode == modeBrowse)

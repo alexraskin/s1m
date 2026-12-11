@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"errors"
-	"sort"
 	"strconv"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -12,10 +11,12 @@ import (
 )
 
 type ssmAPI interface {
-	ssm.GetParametersByPathAPIClient
+	ssm.DescribeParametersAPIClient
+	GetParameter(ctx context.Context, in *ssm.GetParameterInput, opts ...func(*ssm.Options)) (*ssm.GetParameterOutput, error)
 }
 
-// SSM is a read-only view of Systems Manager Parameter Store. Values are decrypted at list time.
+// SSM is a read-only view of Systems Manager Parameter Store. Listing returns metadata only, 50 per
+// call and without decrypting; values are fetched one parameter at a time on demand.
 type SSM struct {
 	api ssmAPI
 }
@@ -29,40 +30,49 @@ func NewSSM(cfg aws.Config) *SSM {
 func (s *SSM) Kind() Kind    { return KindSSM }
 func (s *SSM) Label() string { return "SSM" }
 
-func (s *SSM) List(ctx context.Context) ([]Item, error) {
-	p := ssm.NewGetParametersByPathPaginator(s.api, &ssm.GetParametersByPathInput{
-		Path:           aws.String("/"),
-		Recursive:      aws.Bool(true),
-		WithDecryption: aws.Bool(true),
+func (s *SSM) List(ctx context.Context, page func([]Item) error) error {
+	p := ssm.NewDescribeParametersPaginator(s.api, &ssm.DescribeParametersInput{
+		MaxResults: aws.Int32(50),
 	})
 
-	var items []Item
 	for p.HasMorePages() {
 		out, err := p.NextPage(ctx)
 		if err != nil {
-			return nil, err
+			return err
 		}
+		items := make([]Item, 0, len(out.Parameters))
 		for _, prm := range out.Parameters {
 			items = append(items, Item{
 				Kind:         KindSSM,
 				Name:         aws.ToString(prm.Name),
-				Value:        prm.Value,
 				Type:         string(prm.Type),
 				Sensitive:    prm.Type == types.ParameterTypeSecureString,
 				Version:      strconv.FormatInt(prm.Version, 10),
 				LastModified: prm.LastModifiedDate,
 				ARN:          aws.ToString(prm.ARN),
+				Description:  aws.ToString(prm.Description),
 			})
 		}
+		if err := page(items); err != nil {
+			return err
+		}
 	}
-
-	sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
-	return items, nil
+	return nil
 }
 
-func (s *SSM) Value(_ context.Context, it Item) (string, error) {
-	if it.Value == nil {
-		return "", errors.New("parameter value not loaded")
+func (s *SSM) Value(ctx context.Context, it Item) (string, error) {
+	if it.Value != nil {
+		return *it.Value, nil
 	}
-	return *it.Value, nil
+	out, err := s.api.GetParameter(ctx, &ssm.GetParameterInput{
+		Name:           aws.String(it.Name),
+		WithDecryption: aws.Bool(true),
+	})
+	if err != nil {
+		return "", err
+	}
+	if out.Parameter == nil {
+		return "", errors.New("parameter missing from response")
+	}
+	return aws.ToString(out.Parameter.Value), nil
 }

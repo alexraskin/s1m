@@ -30,7 +30,9 @@ type Item struct {
 type Store interface {
 	Kind() Kind
 	Label() string
-	List(ctx context.Context) ([]Item, error)
+	// List calls page for each batch of items as the backend returns them, in
+	// no particular order. Listing stops at the first error page returns.
+	List(ctx context.Context, page func([]Item) error) error
 	// Value returns the item's value, fetching it if the item does not carry one.
 	Value(ctx context.Context, it Item) (string, error)
 }

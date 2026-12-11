@@ -7,9 +7,14 @@ import (
 	"github.com/alexraskin/s1m/internal/store"
 )
 
-type itemsLoadedMsg struct {
+// itemsPageMsg carries one or more pages of a listing. gen ties it to the
+// load that produced it so pages from a superseded load are dropped.
+type itemsPageMsg struct {
 	backend int
+	gen     int
 	items   []store.Item
+	stream  *listStream
+	done    bool
 	err     error
 }
 
@@ -27,10 +32,45 @@ type copiedMsg struct {
 	err   error
 }
 
-func loadCmd(ctx context.Context, idx int, s store.Store) tea.Cmd {
+// listStream is a listing running in its own goroutine. err is set before
+// pages is closed.
+type listStream struct {
+	pages chan []store.Item
+	err   error
+}
+
+func startList(ctx context.Context, s store.Store) *listStream {
+	ls := &listStream{pages: make(chan []store.Item, 16)}
+	go func() {
+		defer close(ls.pages)
+		ls.err = s.List(ctx, func(p []store.Item) error {
+			select {
+			case ls.pages <- p:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+	}()
+	return ls
+}
+
+// nextPageCmd waits for the next page, then merges any others already queued
+// so a slow redraw handles a backlog in one pass instead of one per page.
+func nextPageCmd(idx, gen int, ls *listStream) tea.Cmd {
 	return func() tea.Msg {
-		items, err := s.List(ctx)
-		return itemsLoadedMsg{backend: idx, items: items, err: err}
+		msg := itemsPageMsg{backend: idx, gen: gen, stream: ls}
+		p, ok := <-ls.pages
+		for ok {
+			msg.items = append(msg.items, p...)
+			select {
+			case p, ok = <-ls.pages:
+			default:
+				return msg
+			}
+		}
+		msg.done, msg.err = true, ls.err
+		return msg
 	}
 }
 

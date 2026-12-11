@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"errors"
-	"sort"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
@@ -32,17 +31,17 @@ func NewSecretsManager(cfg aws.Config) *SecretsManager {
 func (s *SecretsManager) Kind() Kind    { return KindSecretsManager }
 func (s *SecretsManager) Label() string { return "Secrets Manager" }
 
-func (s *SecretsManager) List(ctx context.Context) ([]Item, error) {
+func (s *SecretsManager) List(ctx context.Context, page func([]Item) error) error {
 	p := secretsmanager.NewListSecretsPaginator(s.api, &secretsmanager.ListSecretsInput{
 		MaxResults: aws.Int32(100),
 	})
 
-	var items []Item
 	for p.HasMorePages() {
 		out, err := p.NextPage(ctx)
 		if err != nil {
-			return nil, err
+			return err
 		}
+		items := make([]Item, 0, len(out.SecretList))
 		for _, e := range out.SecretList {
 			items = append(items, Item{
 				Kind:         KindSecretsManager,
@@ -54,10 +53,11 @@ func (s *SecretsManager) List(ctx context.Context) ([]Item, error) {
 				Description:  aws.ToString(e.Description),
 			})
 		}
+		if err := page(items); err != nil {
+			return err
+		}
 	}
-
-	sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
-	return items, nil
+	return nil
 }
 
 func (s *SecretsManager) Value(ctx context.Context, it Item) (string, error) {

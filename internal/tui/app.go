@@ -4,6 +4,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"sort"
 
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
@@ -36,13 +37,40 @@ const (
 )
 
 type backend struct {
-	store    store.Store
-	items    []store.Item
-	index    map[string]int
-	tree     tree.Model
-	loaded   bool
-	loading  bool
+	store store.Store
+	items []store.Item
+	index map[string]int
+	tree  tree.Model
+	// loaded is set once a listing has completed.
+	loaded  bool
+	loading bool
+	// gen identifies the current load; cancel stops it.
+	gen    int
+	cancel context.CancelFunc
+	// incoming collects a reload's pages off-screen until the listing completes.
+	// First loads stream straight into items instead.
+	incoming []store.Item
 	fetching map[string]bool
+}
+
+func (b *backend) setItems(items []store.Item) {
+	b.items = items
+	b.index = make(map[string]int, len(items))
+	for i, it := range items {
+		b.index[it.Name] = i
+	}
+	b.tree.SetItems(b.names())
+}
+
+// streaming reports whether pages go straight to the screen.
+func (b *backend) streaming() bool { return !b.loaded }
+
+// pending is how many items the current load has received.
+func (b *backend) pending() int {
+	if b.streaming() {
+		return len(b.items)
+	}
+	return len(b.incoming)
 }
 
 func (b *backend) item(name string) *store.Item {
@@ -125,8 +153,19 @@ func (m *Model) Init() tea.Cmd { return m.reload(m.active) }
 
 func (m *Model) reload(idx int) tea.Cmd {
 	b := m.backends[idx]
+	if b.cancel != nil {
+		b.cancel()
+	}
+	ctx, cancel := context.WithCancel(m.ctx)
+	b.cancel = cancel
+	b.gen++
 	b.loading = true
-	return loadCmd(m.ctx, idx, b.store)
+	b.incoming = nil
+	if b.streaming() {
+		b.setItems(nil)
+		b.fetching = map[string]bool{}
+	}
+	return nextPageCmd(idx, b.gen, startList(ctx, b.store))
 }
 
 // onSelect refreshes the preview and fetches the selected value if needed.
@@ -155,8 +194,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.layout()
 		return m, nil
 
-	case itemsLoadedMsg:
-		return m, m.handleItems(msg)
+	case itemsPageMsg:
+		return m, m.handlePage(msg)
 
 	case valueLoadedMsg:
 		return m, m.handleValue(msg)
@@ -180,32 +219,58 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, m.updateInputs(msg)
 }
 
-func (m *Model) handleItems(msg itemsLoadedMsg) tea.Cmd {
+func (m *Model) handlePage(msg itemsPageMsg) tea.Cmd {
 	b := m.backends[msg.backend]
-	b.loading = false
-	if msg.err != nil {
-		m.setStatus(statusErr, "%s: %v", b.store.Label(), msg.err)
-		return nil
+	if msg.gen != b.gen {
+		return nil // from a load that a reload replaced
 	}
-	b.items = msg.items
-	b.index = make(map[string]int, len(msg.items))
-	for i, it := range msg.items {
-		b.index[it.Name] = i
+	active := msg.backend == m.active
+
+	if b.streaming() {
+		if len(msg.items) > 0 {
+			b.setItems(append(b.items, msg.items...))
+		}
+	} else {
+		b.incoming = append(b.incoming, msg.items...)
 	}
-	b.fetching = map[string]bool{}
-	b.loaded = true
-	if m.statusKind == statusInfo {
-		m.status = "" // drop "Loading…"
+
+	if msg.done {
+		b.loading = false
+		b.cancel()
+		b.cancel = nil
+		if msg.err != nil {
+			m.setStatus(statusErr, "%s: %v", b.store.Label(), msg.err)
+			b.incoming = nil // keep what is on screen
+		} else {
+			items := b.items
+			if !b.streaming() {
+				items = b.incoming
+				b.fetching = map[string]bool{}
+			}
+			b.incoming = nil
+			sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
+			b.setItems(items)
+			b.loaded = true
+			if m.statusKind == statusInfo {
+				m.status = "" // drop "Loading…"
+			}
+		}
 	}
-	b.tree.SetItems(b.names())
-	if msg.backend == m.active && m.mode.searching() {
+
+	var next tea.Cmd
+	if !msg.done {
+		next = nextPageCmd(msg.backend, msg.gen, msg.stream)
+	}
+	if !active || (len(msg.items) == 0 && !msg.done) || (!b.streaming() && !msg.done) {
+		return next
+	}
+	if m.mode.searching() {
 		m.search.SetNames(b.names())
 	}
-	if msg.backend != m.active {
-		return nil
+	if msg.done {
+		m.shownKey = "\x00" // values may have changed; force a preview refresh
 	}
-	m.shownKey = "\x00" // force a preview refresh
-	return m.onSelect()
+	return tea.Batch(next, m.onSelect())
 }
 
 func (m *Model) handleValue(msg valueLoadedMsg) tea.Cmd {

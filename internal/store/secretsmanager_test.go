@@ -40,14 +40,14 @@ func TestSecretsManagerList(t *testing.T) {
 	}}
 	s := &SecretsManager{api: f}
 
-	items, err := s.List(context.Background())
+	items, pages, err := collect(s)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if f.calls != 2 || len(items) != 2 {
-		t.Fatalf("calls=%d items=%+v", f.calls, items)
+	if f.calls != 2 || pages != 2 || len(items) != 2 {
+		t.Fatalf("calls=%d pages=%d items=%+v", f.calls, pages, items)
 	}
-	if items[0].Name != "dev/db" || items[1].Description != "database" {
+	if items[0].Description != "database" || items[1].Name != "dev/db" {
 		t.Fatalf("bad items: %+v", items)
 	}
 	for _, it := range items {

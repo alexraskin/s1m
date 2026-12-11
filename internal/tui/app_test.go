@@ -20,8 +20,8 @@ type fakeStore struct {
 
 func (f *fakeStore) Kind() store.Kind { return f.kind }
 func (f *fakeStore) Label() string    { return string(f.kind) }
-func (f *fakeStore) List(context.Context) ([]store.Item, error) {
-	return append([]store.Item(nil), f.items...), nil
+func (f *fakeStore) List(_ context.Context, page func([]store.Item) error) error {
+	return page(append([]store.Item(nil), f.items...))
 }
 
 func (f *fakeStore) Value(_ context.Context, it store.Item) (string, error) {
@@ -66,7 +66,7 @@ func drive(t *testing.T, m *Model, cmd tea.Cmd) {
 		case nil:
 		case tea.BatchMsg:
 			queue = append(queue, msg...)
-		case itemsLoadedMsg, valueLoadedMsg, copiedMsg:
+		case itemsPageMsg, valueLoadedMsg, copiedMsg:
 			_, next := m.Update(msg)
 			queue = append(queue, next)
 		}
@@ -252,5 +252,104 @@ func TestSearchSwitchBackendRequeries(t *testing.T) {
 	}
 	if it := m.selected(); it.Value == nil {
 		t.Fatal("selected secret should be fetched")
+	}
+}
+
+// gatedStore lists one page per item. After the first page, each page waits
+// for a value on release, so tests can observe a load part-way through.
+type gatedStore struct {
+	names   []string
+	release chan struct{}
+}
+
+func (g *gatedStore) Kind() store.Kind { return store.KindSecretsManager }
+func (g *gatedStore) Label() string    { return "gated" }
+func (g *gatedStore) Value(context.Context, store.Item) (string, error) {
+	return "v", nil
+}
+
+func (g *gatedStore) List(ctx context.Context, page func([]store.Item) error) error {
+	for i, n := range g.names {
+		if i > 0 {
+			select {
+			case <-g.release:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		if err := page([]store.Item{{Name: n, Sensitive: true}}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func nextPage(t *testing.T, c tea.Cmd) itemsPageMsg {
+	t.Helper()
+	msg, ok := runQuick(c).(itemsPageMsg)
+	if !ok {
+		t.Fatal("expected a page")
+	}
+	return msg
+}
+
+func TestFirstLoadStreams(t *testing.T) {
+	g := &gatedStore{names: []string{"b/two", "a/one"}, release: make(chan struct{})}
+	m := New(context.Background(), []store.Store{g}, 0)
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+
+	_, next := m.Update(nextPage(t, m.Init()))
+	b := m.cur()
+	if b.loaded || !b.loading || len(b.items) != 1 || b.item("b/two") == nil {
+		t.Fatalf("first page not shown: loaded=%v loading=%v items=%+v", b.loaded, b.loading, b.items)
+	}
+	if !strings.Contains(m.header(), "(1…)") {
+		t.Fatalf("header should show progress: %q", m.header())
+	}
+
+	close(g.release)
+	drive(t, m, next)
+	if !b.loaded || b.loading || len(b.items) != 2 || b.items[0].Name != "a/one" {
+		t.Fatalf("final listing wrong: loaded=%v items=%+v", b.loaded, b.items)
+	}
+}
+
+func TestReloadSwapsWhenComplete(t *testing.T) {
+	g := &gatedStore{names: []string{"x"}, release: make(chan struct{})}
+	m := New(context.Background(), []store.Store{g}, 0)
+	drive(t, m, m.Init())
+
+	g.names = []string{"y", "z"}
+	_, next := m.Update(nextPage(t, m.reload(0)))
+	b := m.cur()
+	if len(b.items) != 1 || b.item("x") == nil || len(b.incoming) != 1 {
+		t.Fatalf("reload should build off-screen: items=%+v incoming=%+v", b.items, b.incoming)
+	}
+
+	close(g.release)
+	drive(t, m, next)
+	if len(b.items) != 2 || b.item("x") != nil || b.incoming != nil {
+		t.Fatalf("reload not swapped in: %+v", b.items)
+	}
+}
+
+func TestSupersededLoadIsDropped(t *testing.T) {
+	m, _, _, _ := setup(t)
+	stale := m.reload(0)
+	fresh := m.reload(0) // cancels the first load
+	for {
+		msg := nextPage(t, stale)
+		m.Update(msg)
+		if msg.done {
+			break
+		}
+		stale = nextPageCmd(msg.backend, msg.gen, msg.stream)
+	}
+	if m.statusKind == statusErr || !m.cur().loading {
+		t.Fatalf("stale load leaked into state: status=%q loading=%v", m.status, m.cur().loading)
+	}
+	drive(t, m, fresh)
+	if b := m.cur(); b.loading || len(b.items) != 2 {
+		t.Fatalf("fresh load did not finish: %+v", b.items)
 	}
 }

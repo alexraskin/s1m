@@ -49,6 +49,7 @@ func New() Model {
 
 func build(names []string) *node {
 	root := &node{}
+	byPath := map[string]*node{} // dir path -> node, so wide levels stay O(1)
 	for _, name := range names {
 		prefix := ""
 		if strings.HasPrefix(name, "/") {
@@ -65,9 +66,11 @@ func build(names []string) *node {
 		}
 		cur := root
 		for i, part := range parts {
-			child := findChild(cur, part)
+			path := prefix + strings.Join(parts[:i+1], "/") + "/"
+			child := byPath[path]
 			if child == nil {
-				child = &node{name: part, path: prefix + strings.Join(parts[:i+1], "/") + "/"}
+				child = &node{name: part, path: path}
+				byPath[path] = child
 				cur.children = append(cur.children, child)
 			}
 			if i == len(parts)-1 {
@@ -78,15 +81,6 @@ func build(names []string) *node {
 	}
 	sortTree(root)
 	return root
-}
-
-func findChild(n *node, name string) *node {
-	for _, c := range n.children {
-		if c.name == name {
-			return c
-		}
-	}
-	return nil
 }
 
 func sortTree(n *node) {
