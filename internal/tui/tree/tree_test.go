@@ -99,3 +99,28 @@ func TestScrollKeepsCursorVisible(t *testing.T) {
 		t.Fatalf("offset = %d, want 0", m.offset)
 	}
 }
+
+func TestNamesDifferingInEmptySegmentsStayDistinct(t *testing.T) {
+	names := []string{"team//key", "team/key", "team/key/", "/team/key", "/"}
+	m := New()
+	m.SetHeight(20)
+	m.SetItems(names)
+
+	keys := map[string]string{} // key -> label
+	for _, r := range m.Rows() {
+		if r.Key != "" {
+			keys[r.Key] = r.Name
+		}
+	}
+	if len(keys) != len(names) {
+		t.Fatalf("want %d selectable entries, got %v", len(names), keys)
+	}
+	if keys["team/key"] != "key" || keys["team//key"] != "team//key" {
+		t.Errorf("the name without empty segments should keep the short label: %v", keys)
+	}
+	for _, n := range names {
+		if !m.Select(n) || m.SelectedKey() != n {
+			t.Errorf("Select(%q) -> %q", n, m.SelectedKey())
+		}
+	}
+}
