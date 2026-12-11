@@ -60,8 +60,19 @@ func run(source string) error {
 		return err
 	}
 
-	stores := []store.Store{store.NewSSM(cfg), store.NewSecretsManager(cfg)}
+	// Switching regions reuses the loaded credentials; only the region changes.
+	stores := func(region string) []store.Store {
+		c := cfg.Copy()
+		c.Region = region
+		return []store.Store{store.NewSSM(c), store.NewSecretsManager(c)}
+	}
 
-	_, err = tea.NewProgram(tui.New(ctx, stores, start)).Run()
+	m := tui.New(ctx, tui.Options{
+		Region:  cfg.Region,
+		Profile: os.Getenv("AWS_PROFILE"),
+		Stores:  stores,
+		Active:  start,
+	})
+	_, err = tea.NewProgram(m).Run()
 	return err
 }

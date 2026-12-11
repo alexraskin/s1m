@@ -7,7 +7,8 @@ type keyMap struct {
 	Toggle, Expand, Collapse                 key.Binding
 	ValueDown, ValueUp, ValuePgDn, ValuePgUp key.Binding
 	CopyValue, CopyName, Reveal              key.Binding
-	Reload, SwitchBackend, Search            key.Binding
+	Reload, SwitchBackend, SwitchRegion      key.Binding
+	Search                                   key.Binding
 	Help, Quit                               key.Binding
 }
 
@@ -34,6 +35,7 @@ func defaultKeys() keyMap {
 		Reveal:        b("v", "reveal", "v"),
 		Reload:        b("r", "reload", "r"),
 		SwitchBackend: b("tab", "switch backend", "tab"),
+		SwitchRegion:  b("R", "region", "R"),
 		Search:        b("/", "search", "/"),
 		Help:          b("?", "help", "?"),
 		Quit:          b("q", "quit", "q", "ctrl+c"),
@@ -41,13 +43,13 @@ func defaultKeys() keyMap {
 }
 
 func (k keyMap) ShortHelp() []key.Binding {
-	return []key.Binding{k.Search, k.SwitchBackend, k.Reveal, k.CopyValue, k.CopyName, k.scrollHint(), k.Help, k.Quit}
+	return []key.Binding{k.Search, k.SwitchBackend, k.SwitchRegion, k.Reveal, k.CopyValue, k.CopyName, k.scrollHint(), k.Help, k.Quit}
 }
 
 func (k keyMap) FullHelp() [][]key.Binding {
 	return [][]key.Binding{
 		{k.Up, k.Down, k.Top, k.Bottom, k.HalfDown, k.HalfUp},
-		{k.Toggle, k.Expand, k.Collapse, k.Search, k.SwitchBackend, k.Reload},
+		{k.Toggle, k.Expand, k.Collapse, k.Search, k.SwitchBackend, k.SwitchRegion, k.Reload},
 		{k.Reveal, k.CopyValue, k.CopyName},
 		{k.ValueDown, k.ValueUp, k.ValuePgDn, k.ValuePgUp},
 		{k.Help, k.Quit},

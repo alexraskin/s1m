@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
@@ -14,6 +15,7 @@ import (
 	"github.com/atotto/clipboard"
 	"github.com/aws/smithy-go"
 
+	awsx "github.com/alexraskin/s1m/internal/aws"
 	"github.com/alexraskin/s1m/internal/store"
 	"github.com/alexraskin/s1m/internal/tui/searchview"
 	"github.com/alexraskin/s1m/internal/tui/tree"
@@ -25,6 +27,7 @@ const (
 	modeBrowse      mode = iota
 	modeSearchInput      // typing a query
 	modeSearchNav        // moving through results
+	modeRegion           // picking a region
 )
 
 func (m mode) searching() bool { return m == modeSearchInput || m == modeSearchNav }
@@ -100,19 +103,40 @@ func (b *backend) names() []string {
 	return out
 }
 
+// StoresFunc builds the backends for a region.
+type StoresFunc func(region string) []store.Store
+
+// Options configures New.
+type Options struct {
+	// Region is the region shown first. If empty, the region picker opens on start.
+	Region string
+	// Profile is shown next to the region. It is for display only.
+	Profile string
+	Stores  StoresFunc
+	// Active selects the backend shown first.
+	Active int
+}
+
 type Model struct {
 	ctx      context.Context
-	backends []*backend
+	backends []*backend // the current region's, i.e. regions[region]
 	active   int
+
+	region  string
+	profile string
+	// regions keeps every region visited this session, so switching back is instant.
+	regions   map[string][]*backend
+	newStores StoresFunc
 
 	mode     mode
 	revealed bool
 	shownKey string
 
-	search searchview.Model
-	value  viewport.Model
-	help   help.Model
-	keys   keyMap
+	search  searchview.Model
+	regionP searchview.Model
+	value   viewport.Model
+	help    help.Model
+	keys    keyMap
 
 	status     string
 	statusKind statusKind
@@ -122,27 +146,55 @@ type Model struct {
 	writeClipboard func(string) error
 }
 
-// New builds the model. active selects the backend shown first.
-func New(ctx context.Context, stores []store.Store, active int) *Model {
+// New builds the model.
+func New(ctx context.Context, opts Options) *Model {
 	m := &Model{
 		ctx:            ctx,
-		active:         min(max(active, 0), len(stores)-1),
+		region:         opts.Region,
+		profile:        opts.Profile,
+		regions:        map[string][]*backend{},
+		newStores:      opts.Stores,
 		value:          viewport.New(),
 		search:         searchview.New(),
+		regionP:        searchview.New(),
 		help:           help.New(),
 		keys:           defaultKeys(),
 		writeClipboard: clipboard.WriteAll,
 	}
-	for _, s := range stores {
-		m.backends = append(m.backends, &backend{
-			store: s,
-			index: map[string]int{},
-			tree:  tree.New(),
-		})
-		m.backends[len(m.backends)-1].resetFetches()
-	}
+	m.regionP.Input.Placeholder = "region, e.g. eu-west-1"
+	m.backends = m.backendsFor(opts.Region)
+	m.active = min(max(opts.Active, 0), len(m.backends)-1)
 	m.value.SoftWrap = true
 	return m
+}
+
+// backendsFor returns region's backends, building them on first use.
+func (m *Model) backendsFor(region string) []*backend {
+	if bs, ok := m.regions[region]; ok {
+		return bs
+	}
+	var bs []*backend
+	for _, s := range m.newStores(region) {
+		b := &backend{store: s, index: map[string]int{}, tree: tree.New()}
+		b.resetFetches()
+		bs = append(bs, b)
+	}
+	m.regions[region] = bs
+	return bs
+}
+
+// backendOf finds the backend a message is for. It is nil for unknown ones.
+func (m *Model) backendOf(region string, idx int) *backend {
+	bs := m.regions[region]
+	if idx < 0 || idx >= len(bs) {
+		return nil
+	}
+	return bs[idx]
+}
+
+// isActive reports whether a message is for the backend on screen.
+func (m *Model) isActive(region string, idx int) bool {
+	return region == m.region && idx == m.active
 }
 
 func (m *Model) cur() *backend { return m.backends[m.active] }
@@ -161,7 +213,13 @@ func (m *Model) setStatus(k statusKind, format string, args ...any) {
 	m.status = fmt.Sprintf(format, args...)
 }
 
-func (m *Model) Init() tea.Cmd { return m.reload(m.active) }
+func (m *Model) Init() tea.Cmd {
+	if m.region == "" {
+		m.setStatus(statusWarn, "No AWS region configured. Pick one to start.")
+		return m.openRegionPicker()
+	}
+	return m.reload(m.active)
+}
 
 func (m *Model) reload(idx int) tea.Cmd {
 	b := m.backends[idx]
@@ -177,7 +235,7 @@ func (m *Model) reload(idx int) tea.Cmd {
 		b.setItems(nil)
 		b.resetFetches()
 	}
-	return nextPageCmd(idx, b.gen, startList(ctx, b.store))
+	return nextPageCmd(m.region, idx, b.gen, startList(ctx, b.store))
 }
 
 // onSelect refreshes the preview and fetches the selected value and tags if needed.
@@ -198,17 +256,20 @@ func (m *Model) onSelect() tea.Cmd {
 	var cmds []tea.Cmd
 	if it.Value == nil && !b.fetching[it.Name] {
 		b.fetching[it.Name] = true
-		cmds = append(cmds, fetchCmd(m.ctx, m.active, b.store, *it, false))
+		cmds = append(cmds, fetchCmd(m.ctx, m.region, m.active, b.store, *it, false))
 	}
 	if t, ok := b.store.(store.Tagger); ok && it.Tags == nil && !b.fetchingTags[it.Name] && b.tagErr[it.Name] == "" {
 		b.fetchingTags[it.Name] = true
-		cmds = append(cmds, tagsCmd(m.ctx, m.active, t, *it))
+		cmds = append(cmds, tagsCmd(m.ctx, m.region, m.active, t, *it))
 	}
 	return tea.Batch(cmds...)
 }
 
 func (m *Model) handleTags(msg tagsLoadedMsg) {
-	b := m.backends[msg.backend]
+	b := m.backendOf(msg.region, msg.backend)
+	if b == nil {
+		return
+	}
 	delete(b.fetchingTags, msg.name)
 	if msg.err != nil {
 		// Shown in the info box rather than the status line, so a missing
@@ -267,11 +328,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) handlePage(msg itemsPageMsg) tea.Cmd {
-	b := m.backends[msg.backend]
-	if msg.gen != b.gen {
+	b := m.backendOf(msg.region, msg.backend)
+	if b == nil || msg.gen != b.gen {
 		return nil // from a load that a reload replaced
 	}
-	active := msg.backend == m.active
+	active := m.isActive(msg.region, msg.backend)
 
 	if b.streaming() {
 		if len(msg.items) > 0 {
@@ -286,7 +347,11 @@ func (m *Model) handlePage(msg itemsPageMsg) tea.Cmd {
 		b.cancel()
 		b.cancel = nil
 		if msg.err != nil {
-			m.setStatus(statusErr, "%s: %v", b.store.Label(), msg.err)
+			label := b.store.Label()
+			if msg.region != m.region {
+				label += " (" + msg.region + ")"
+			}
+			m.setStatus(statusErr, "%s: %v", label, msg.err)
 			b.incoming = nil // keep what is on screen
 		} else {
 			items := b.items
@@ -306,7 +371,7 @@ func (m *Model) handlePage(msg itemsPageMsg) tea.Cmd {
 
 	var next tea.Cmd
 	if !msg.done {
-		next = nextPageCmd(msg.backend, msg.gen, msg.stream)
+		next = nextPageCmd(msg.region, msg.backend, msg.gen, msg.stream)
 	}
 	if !active || (len(msg.items) == 0 && !msg.done) || (!b.streaming() && !msg.done) {
 		return next
@@ -321,7 +386,10 @@ func (m *Model) handlePage(msg itemsPageMsg) tea.Cmd {
 }
 
 func (m *Model) handleValue(msg valueLoadedMsg) tea.Cmd {
-	b := m.backends[msg.backend]
+	b := m.backendOf(msg.region, msg.backend)
+	if b == nil {
+		return nil
+	}
 	delete(b.fetching, msg.name)
 	if msg.err != nil {
 		m.setStatus(statusErr, "%s: %v", msg.name, msg.err)
@@ -333,7 +401,7 @@ func (m *Model) handleValue(msg valueLoadedMsg) tea.Cmd {
 	}
 	v := msg.value
 	it.Value = &v
-	if msg.backend == m.active && msg.name == m.shownKey {
+	if m.isActive(msg.region, msg.backend) && msg.name == m.shownKey {
 		m.refreshPreview()
 	}
 	if msg.copyAfter {
@@ -350,6 +418,8 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 	case modeSearchNav:
 		return m.handleSearchNavKey(msg)
 
+	case modeRegion:
+		return m.handleRegionKey(msg)
 	}
 
 	return m.handleBrowseKey(msg)
@@ -391,6 +461,8 @@ func (m *Model) handleBrowseKey(msg tea.KeyPressMsg) tea.Cmd {
 		return m.switchBackend()
 	case key.Matches(msg, k.Search):
 		return m.startSearch()
+	case key.Matches(msg, k.SwitchRegion):
+		return m.openRegionPicker()
 	case key.Matches(msg, k.Reload):
 		m.setStatus(statusInfo, "Reloading %s…", b.store.Label())
 		return m.reload(m.active)
@@ -439,7 +511,7 @@ func (m *Model) copyValue() tea.Cmd {
 	}
 	b := m.cur()
 	b.fetching[it.Name] = true
-	return fetchCmd(m.ctx, m.active, b.store, *it, true)
+	return fetchCmd(m.ctx, m.region, m.active, b.store, *it, true)
 }
 
 func (m *Model) updateInputs(msg tea.Msg) tea.Cmd {
@@ -447,8 +519,91 @@ func (m *Model) updateInputs(msg tea.Msg) tea.Cmd {
 	switch m.mode {
 	case modeSearchInput:
 		cmd = m.search.Update(msg)
+	case modeRegion:
+		cmd = m.regionP.Update(msg)
 	}
 	return cmd
+}
+
+// regionChoices lists regions visited this session first, then the rest.
+func (m *Model) regionChoices() []string {
+	var visited []string
+	for r := range m.regions {
+		if r != "" {
+			visited = append(visited, r)
+		}
+	}
+	sort.Strings(visited)
+	out := visited
+	for _, r := range awsx.Regions {
+		if _, ok := m.regions[r]; !ok {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func (m *Model) openRegionPicker() tea.Cmd {
+	if m.mode.searching() {
+		m.search.Clear()
+		m.search.Input.Blur()
+	}
+	m.mode = modeRegion
+	m.regionP.Clear()
+	m.regionP.SetNames(m.regionChoices())
+	m.regionP.Select(m.region)
+	m.layout()
+	return m.regionP.Input.Focus()
+}
+
+func (m *Model) closeRegionPicker() {
+	m.regionP.Input.Blur()
+	m.mode = modeBrowse
+	m.layout()
+}
+
+func (m *Model) handleRegionKey(msg tea.KeyPressMsg) tea.Cmd {
+	switch {
+	case msg.String() == "esc":
+		m.closeRegionPicker()
+		return m.onSelect()
+	case msg.String() == "enter":
+		// A full region name wins over the fuzzy match, so regions missing
+		// from the list (us-gov-west-1, new launches) can be typed out.
+		r := m.regionP.Selected()
+		if typed := strings.TrimSpace(m.regionP.Input.Value()); awsx.ValidRegion(typed) {
+			r = typed
+		}
+		if r == "" {
+			m.setStatus(statusWarn, "Not a region name: %q", m.regionP.Input.Value())
+			return nil
+		}
+		m.closeRegionPicker()
+		return m.switchRegion(r)
+	case moveList(&m.regionP, msg, m.keys, false):
+		return nil
+	}
+	return m.regionP.Update(msg)
+}
+
+// switchRegion shows region's backends, keeping the same backend tab active.
+func (m *Model) switchRegion(region string) tea.Cmd {
+	if region == m.region {
+		return m.onSelect()
+	}
+	m.region = region
+	m.backends = m.backendsFor(region)
+	m.active = min(m.active, len(m.backends)-1)
+	m.revealed = false
+	m.shownKey = "\x00"
+	m.layout()
+	b := m.cur()
+	if !b.loaded && !b.loading {
+		m.setStatus(statusInfo, "Loading %s in %s…", b.store.Label(), region)
+		return m.reload(m.active)
+	}
+	m.setStatus(statusInfo, "")
+	return m.onSelect()
 }
 
 func (m *Model) startSearch() tea.Cmd {
@@ -478,20 +633,24 @@ func (m *Model) scrollValue(msg tea.KeyPressMsg) bool {
 
 // moveSearch handles result-list motion shared by both search modes.
 func (m *Model) moveSearch(msg tea.KeyPressMsg, vim bool) bool {
-	k := m.keys
+	return moveList(&m.search, msg, m.keys, vim)
+}
+
+// moveList moves a result list's cursor. vim enables the letter keys.
+func moveList(l *searchview.Model, msg tea.KeyPressMsg, k keyMap, vim bool) bool {
 	switch s := msg.String(); {
 	case s == "down" || s == "ctrl+n" || (vim && key.Matches(msg, k.Down)):
-		m.search.Move(1)
+		l.Move(1)
 	case s == "up" || s == "ctrl+p" || (vim && key.Matches(msg, k.Up)):
-		m.search.Move(-1)
+		l.Move(-1)
 	case s == "pgdown" || (vim && key.Matches(msg, k.HalfDown)):
-		m.search.HalfPage(1)
+		l.HalfPage(1)
 	case s == "pgup" || (vim && key.Matches(msg, k.HalfUp)):
-		m.search.HalfPage(-1)
+		l.HalfPage(-1)
 	case vim && key.Matches(msg, k.Top):
-		m.search.Top()
+		l.Top()
 	case vim && key.Matches(msg, k.Bottom):
-		m.search.Bottom()
+		l.Bottom()
 	default:
 		return false
 	}
@@ -540,6 +699,8 @@ func (m *Model) handleSearchNavKey(msg tea.KeyPressMsg) tea.Cmd {
 		m.layout()
 	case key.Matches(msg, k.SwitchBackend):
 		return m.switchBackend()
+	case key.Matches(msg, k.SwitchRegion):
+		return m.openRegionPicker()
 	case key.Matches(msg, k.Reveal):
 		m.revealed = !m.revealed
 		m.refreshPreview()

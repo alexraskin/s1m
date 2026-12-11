@@ -10,6 +10,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/alexraskin/s1m/internal/store"
 )
@@ -45,6 +46,7 @@ func (m *Model) layout() {
 		b.tree.SetHeight(d.bodyH - 2)
 	}
 	m.search.SetSize(d.leftW-2, d.bodyH-2)
+	m.regionP.SetSize(d.leftW-2, d.bodyH-2)
 	innerW, innerH := d.rightW-2, d.valueH-2
 	m.value.SetWidth(innerW)
 	m.value.SetHeight(innerH)
@@ -137,7 +139,9 @@ func (m *Model) helpView() string {
 	case modeSearchInput:
 		return dimStyle.Render("type to filter • ↑/↓ ctrl+n/p move • ctrl+u clear • ctrl+w delete word • enter/esc results • tab switch backend")
 	case modeSearchNav:
-		return dimStyle.Render("j/k move • J/K ctrl+f/b scroll value • v reveal • c copy value • y copy name • / or i edit query • enter/esc go to item in tree • q quit")
+		return dimStyle.Render("j/k move • J/K ctrl+f/b scroll value • v reveal • c copy value • y copy name • / or i edit query • enter/esc go to item in tree • R region • q quit")
+	case modeRegion:
+		return dimStyle.Render("type to filter or a full region name • ↑/↓ ctrl+n/p move • enter switch • esc cancel")
 	}
 	return m.help.View(m.keys)
 }
@@ -158,7 +162,26 @@ func (m *Model) header() string {
 			parts = append(parts, tabInactive.Render(label))
 		}
 	}
-	return strings.Join(parts, " ")
+	left := strings.Join(parts, " ")
+	badge := m.regionBadge()
+	gap := max(m.width-lipgloss.Width(left)-lipgloss.Width(badge), 1)
+	line := left + strings.Repeat(" ", gap) + badge
+	if m.width > 0 {
+		line = ansi.Truncate(line, m.width, "…")
+	}
+	return line
+}
+
+// regionBadge shows where s1m is looking, e.g. "us-east-1 · prod".
+func (m *Model) regionBadge() string {
+	if m.region == "" {
+		return warnStyle.Padding(0, 1).Render("no region")
+	}
+	text := m.region
+	if m.profile != "" {
+		text += dimStyle.Render(" · " + m.profile)
+	}
+	return regionStyle.Render(text)
 }
 
 func (m *Model) statusLine() string {
@@ -178,6 +201,9 @@ func (m *Model) leftPane(d dims) string {
 	title := b.store.Label()
 	var body string
 	switch {
+	case m.mode == modeRegion:
+		title = fmt.Sprintf("Region %d/%d", m.regionP.Shown(), m.regionP.Total())
+		body = m.regionP.View(d.leftW-2, true)
 	case m.mode.searching():
 		title = fmt.Sprintf("%s %d/%d", title, m.search.Shown(), m.search.Total())
 		if b.loading {
@@ -192,7 +218,7 @@ func (m *Model) leftPane(d dims) string {
 		body = b.tree.View(d.leftW-2, m.mode == modeBrowse)
 	}
 	border := colorBorder
-	if m.mode == modeBrowse || m.mode.searching() {
+	if m.mode == modeBrowse || m.mode.searching() || m.mode == modeRegion {
 		border = colorFocus
 	}
 	return panel(title, body, d.leftW, d.bodyH, border)
@@ -215,6 +241,9 @@ func (m *Model) View() tea.View {
 	v := tea.NewView("")
 	v.AltScreen = true
 	v.WindowTitle = "s1m"
+	if m.region != "" {
+		v.WindowTitle += " · " + m.region
+	}
 	if m.width == 0 {
 		return v
 	}

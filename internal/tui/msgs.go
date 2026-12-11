@@ -9,7 +9,9 @@ import (
 
 // itemsPageMsg carries one or more pages of a listing. gen ties it to the
 // load that produced it so pages from a superseded load are dropped.
+// region and backend together identify the backend that asked for it.
 type itemsPageMsg struct {
+	region  string
 	backend int
 	gen     int
 	items   []store.Item
@@ -19,6 +21,7 @@ type itemsPageMsg struct {
 }
 
 type valueLoadedMsg struct {
+	region    string
 	backend   int
 	name      string
 	value     string
@@ -27,6 +30,7 @@ type valueLoadedMsg struct {
 }
 
 type tagsLoadedMsg struct {
+	region  string
 	backend int
 	name    string
 	tags    map[string]string
@@ -64,9 +68,9 @@ func startList(ctx context.Context, s store.Store) *listStream {
 
 // nextPageCmd waits for the next page, then merges any others already queued
 // so a slow redraw handles a backlog in one pass instead of one per page.
-func nextPageCmd(idx, gen int, ls *listStream) tea.Cmd {
+func nextPageCmd(region string, idx, gen int, ls *listStream) tea.Cmd {
 	return func() tea.Msg {
-		msg := itemsPageMsg{backend: idx, gen: gen, stream: ls}
+		msg := itemsPageMsg{region: region, backend: idx, gen: gen, stream: ls}
 		p, ok := <-ls.pages
 		for ok {
 			msg.items = append(msg.items, p...)
@@ -81,17 +85,17 @@ func nextPageCmd(idx, gen int, ls *listStream) tea.Cmd {
 	}
 }
 
-func fetchCmd(ctx context.Context, idx int, s store.Store, it store.Item, copyAfter bool) tea.Cmd {
+func fetchCmd(ctx context.Context, region string, idx int, s store.Store, it store.Item, copyAfter bool) tea.Cmd {
 	return func() tea.Msg {
 		v, err := s.Value(ctx, it)
-		return valueLoadedMsg{backend: idx, name: it.Name, value: v, err: err, copyAfter: copyAfter}
+		return valueLoadedMsg{region: region, backend: idx, name: it.Name, value: v, err: err, copyAfter: copyAfter}
 	}
 }
 
-func tagsCmd(ctx context.Context, idx int, t store.Tagger, it store.Item) tea.Cmd {
+func tagsCmd(ctx context.Context, region string, idx int, t store.Tagger, it store.Item) tea.Cmd {
 	return func() tea.Msg {
 		tags, err := t.Tags(ctx, it)
-		return tagsLoadedMsg{backend: idx, name: it.Name, tags: tags, err: err}
+		return tagsLoadedMsg{region: region, backend: idx, name: it.Name, tags: tags, err: err}
 	}
 }
 
