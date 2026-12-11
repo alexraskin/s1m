@@ -87,6 +87,17 @@ func (m Model) Selected() string {
 	return m.names[m.matches[m.cursor].Index]
 }
 
+// Select moves the cursor to name if it is among the current matches.
+func (m *Model) Select(name string) {
+	for i, mt := range m.matches {
+		if m.names[mt.Index] == name {
+			m.cursor = i
+			m.clamp()
+			return
+		}
+	}
+}
+
 func (m *Model) Move(delta int) {
 	m.cursor += delta
 	m.clamp()

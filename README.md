@@ -18,6 +18,7 @@ A TUI for AWS Parameter Store and Secrets Manager.
 
 * Browse SSM parameters and Secrets Manager secrets as a tree (`Tab` to switch)
 * Fuzzy search with fzf syntax
+* Shows which region you're in, and `R` switches regions without restarting
 * Read-only: s1m never creates, changes or deletes anything
 * JSON secrets are pretty-printed
 * Built for large accounts: the list fills in page by page, and values are fetched only when you select an item
@@ -53,7 +54,7 @@ s1m                  # start on SSM
 s1m -source sm       # start on Secrets Manager
 ```
 
-Credentials and region come from the standard AWS chain (`AWS_PROFILE`, `AWS_REGION`, SSO, ...).
+Credentials and the starting region come from the standard AWS chain (`AWS_PROFILE`, `AWS_REGION`, SSO, ...). The current region (and profile) is shown at the top right. Press `R` to switch: pick from the list or type any region name. Regions you've already opened are kept loaded, so switching back is instant.
 
 s1m only needs read access:
 
@@ -69,6 +70,7 @@ s1m only needs read access:
 | `g` / `G`       | Top / bottom                           |
 | `h` / `l`       | Collapse / expand                      |
 | `Tab`           | Switch between SSM and Secrets Manager |
+| `R`             | Switch region                          |
 | `/`             | Search                                 |
 | `J` / `K`       | Scroll the value down / up             |
 | `Ctrl+f` / `Ctrl+b` | Scroll the value a page down / up  |

@@ -108,10 +108,29 @@ func press(t *testing.T, m *Model, keys ...string) {
 	}
 }
 
+const testRegion = "us-east-1"
+
+// newModel starts in testRegion with stores. Any other region gets no-op stores.
+func newModel(stores ...store.Store) *Model {
+	return New(context.Background(), Options{
+		Region: testRegion,
+		Stores: func(region string) []store.Store {
+			if region == testRegion {
+				return stores
+			}
+			out := make([]store.Store, len(stores))
+			for i, s := range stores {
+				out[i] = &fakeStore{kind: s.Kind()}
+			}
+			return out
+		},
+	})
+}
+
 func setup(t *testing.T) (*Model, *fakeStore, *fakeStore, *[]string) {
 	t.Helper()
 	ssm, sm := newFakes()
-	m := New(context.Background(), []store.Store{ssm, sm}, 0)
+	m := newModel(ssm, sm)
 	var clip []string
 	m.writeClipboard = func(s string) error { clip = append(clip, s); return nil }
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
@@ -176,7 +195,7 @@ func TestStaleValueDoesNotClobberPreview(t *testing.T) {
 	press(t, m, "tab")
 	// Value arrives for a secret that is no longer shown.
 	m.shownKey = "other"
-	m.Update(valueLoadedMsg{backend: 1, name: "prod/api", value: "late"})
+	m.Update(valueLoadedMsg{region: testRegion, backend: 1, name: "prod/api", value: "late"})
 	if got := m.value.GetContent(); strings.Contains(got, "late") {
 		t.Fatalf("stale value rendered: %q", got)
 	}
@@ -298,7 +317,7 @@ func nextPage(t *testing.T, c tea.Cmd) itemsPageMsg {
 
 func TestFirstLoadStreams(t *testing.T) {
 	g := &gatedStore{names: []string{"b/two", "a/one"}, release: make(chan struct{})}
-	m := New(context.Background(), []store.Store{g}, 0)
+	m := newModel(g)
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
 
 	_, next := m.Update(nextPage(t, m.Init()))
@@ -319,7 +338,7 @@ func TestFirstLoadStreams(t *testing.T) {
 
 func TestReloadSwapsWhenComplete(t *testing.T) {
 	g := &gatedStore{names: []string{"x"}, release: make(chan struct{})}
-	m := New(context.Background(), []store.Store{g}, 0)
+	m := newModel(g)
 	drive(t, m, m.Init())
 
 	g.names = []string{"y", "z"}
@@ -346,7 +365,7 @@ func TestSupersededLoadIsDropped(t *testing.T) {
 		if msg.done {
 			break
 		}
-		stale = nextPageCmd(msg.backend, msg.gen, msg.stream)
+		stale = nextPageCmd(msg.region, msg.backend, msg.gen, msg.stream)
 	}
 	if m.statusKind == statusErr || !m.cur().loading {
 		t.Fatalf("stale load leaked into state: status=%q loading=%v", m.status, m.cur().loading)
@@ -413,7 +432,7 @@ func TestTagsShownInInfo(t *testing.T) {
 		"/app/db/password": {"team": "core", "env": "prod"},
 	}}
 	sm.items[0].Tags = map[string]string{"owner": "api"} // from the listing
-	m := New(context.Background(), []store.Store{ts, sm}, 0)
+	m := newModel(ts, sm)
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
 	drive(t, m, m.Init())
 
@@ -439,7 +458,7 @@ func TestTagsShownInInfo(t *testing.T) {
 func TestTagsErrorStaysInInfo(t *testing.T) {
 	ssm, sm := newFakes()
 	ts := &taggedStore{fakeStore: ssm, err: &smithy.GenericAPIError{Code: "AccessDeniedException"}}
-	m := New(context.Background(), []store.Store{ts, sm}, 0)
+	m := newModel(ts, sm)
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
 	drive(t, m, m.Init())
 
@@ -453,5 +472,129 @@ func TestTagsErrorStaysInInfo(t *testing.T) {
 	press(t, m, "k", "j")
 	if ts.calls != 2 {
 		t.Fatalf("failed lookups should not retry on every selection, got %d calls", ts.calls)
+	}
+}
+
+// regional returns a model whose stores come from byRegion, recording each
+// region the factory is asked for.
+func regional(t *testing.T, start string, byRegion map[string][]store.Store) (*Model, *[]string) {
+	t.Helper()
+	var calls []string
+	m := New(context.Background(), Options{
+		Region: start,
+		Stores: func(region string) []store.Store {
+			calls = append(calls, region)
+			if s, ok := byRegion[region]; ok {
+				return s
+			}
+			return []store.Store{&fakeStore{kind: store.KindSSM}}
+		},
+	})
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	return m, &calls
+}
+
+func oneItem(name string) *fakeStore {
+	return &fakeStore{kind: store.KindSSM, items: []store.Item{{Kind: store.KindSSM, Name: name, Value: strp("v")}}}
+}
+
+func pickRegion(t *testing.T, m *Model, region string) {
+	t.Helper()
+	press(t, m, "R")
+	if m.mode != modeRegion {
+		t.Fatalf("R should open the region picker, mode=%v", m.mode)
+	}
+	typeText(t, m, region)
+	press(t, m, "enter")
+}
+
+func TestRegionShownInHeader(t *testing.T) {
+	m, _, _, _ := setup(t)
+	if h := ansi.Strip(m.header()); !strings.Contains(h, testRegion) {
+		t.Fatalf("header should show the region: %q", h)
+	}
+	if v := m.View(); !strings.Contains(v.WindowTitle, testRegion) {
+		t.Fatalf("window title should show the region: %q", v.WindowTitle)
+	}
+	m.profile = "prod"
+	for _, w := range []int{120, 60, 30} {
+		m.Update(tea.WindowSizeMsg{Width: w, Height: 20})
+		if got := ansi.StringWidth(m.header()); got > w {
+			t.Errorf("width %d: header is %d wide", w, got)
+		}
+	}
+}
+
+func TestSwitchRegion(t *testing.T) {
+	m, calls := regional(t, "us-east-1", map[string][]store.Store{
+		"us-east-1": {oneItem("/east")},
+		"eu-west-1": {oneItem("/west")},
+	})
+	drive(t, m, m.Init())
+
+	pickRegion(t, m, "eu-west-1")
+	if m.mode != modeBrowse || m.region != "eu-west-1" {
+		t.Fatalf("mode=%v region=%q", m.mode, m.region)
+	}
+	if !m.cur().loaded || m.cur().item("/west") == nil {
+		t.Fatalf("new region not loaded: %+v", m.cur().items)
+	}
+	if h := ansi.Strip(m.header()); !strings.Contains(h, "eu-west-1") {
+		t.Fatalf("header not updated: %q", h)
+	}
+
+	pickRegion(t, m, "us-east-1")
+	if m.cur().item("/east") == nil || m.cur().loading {
+		t.Fatalf("cached region should show at once: loading=%v items=%+v", m.cur().loading, m.cur().items)
+	}
+	if strings.Join(*calls, ",") != "us-east-1,eu-west-1" {
+		t.Fatalf("stores should be built once per region, got %v", *calls)
+	}
+}
+
+func TestRegionPickerFuzzyAndCancel(t *testing.T) {
+	m, _, _, _ := setup(t)
+	press(t, m, "R")
+	typeText(t, m, "southeast7")
+	if m.regionP.Selected() != "ap-southeast-7" {
+		t.Fatalf("fuzzy match = %q", m.regionP.Selected())
+	}
+	press(t, m, "esc")
+	if m.mode != modeBrowse || m.region != testRegion {
+		t.Fatalf("esc should cancel: mode=%v region=%q", m.mode, m.region)
+	}
+
+	pickRegion(t, m, "nope")
+	if m.mode != modeRegion || m.statusKind != statusWarn {
+		t.Fatalf("invalid region should keep the picker open: mode=%v status=%q", m.mode, m.status)
+	}
+}
+
+func TestOldRegionPageDoesNotLeak(t *testing.T) {
+	g := &gatedStore{names: []string{"/old"}, release: make(chan struct{})}
+	m, _ := regional(t, "us-east-1", map[string][]store.Store{
+		"us-east-1": {g},
+		"eu-west-1": {oneItem("/west")},
+	})
+	late := nextPage(t, m.Init())
+
+	pickRegion(t, m, "eu-west-1")
+	m.Update(late)
+	if b := m.cur(); len(b.items) != 1 || b.item("/west") == nil {
+		t.Fatalf("old region's page leaked into the new one: %+v", b.items)
+	}
+	if b := m.regions["us-east-1"][0]; b.item("/old") == nil {
+		t.Fatalf("old region should still get its own page: %+v", b.items)
+	}
+}
+
+func TestNoRegionOpensPicker(t *testing.T) {
+	m, _ := regional(t, "", nil)
+	drive(t, m, m.Init())
+	if m.mode != modeRegion {
+		t.Fatalf("picker should open without a region, mode=%v", m.mode)
+	}
+	if h := ansi.Strip(m.header()); !strings.Contains(h, "no region") {
+		t.Fatalf("header = %q", h)
 	}
 }

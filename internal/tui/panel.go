@@ -20,6 +20,7 @@ var (
 	tabActive    = lipgloss.NewStyle().Bold(true).Reverse(true).Padding(0, 1)
 	tabInactive  = lipgloss.NewStyle().Foreground(lipgloss.BrightBlack).Padding(0, 1)
 	appNameStyle = lipgloss.NewStyle().Bold(true).Padding(0, 1)
+	regionStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.BrightCyan).Padding(0, 1)
 )
 
 // panel draws body inside a rounded border of exactly w×h cells with a title
