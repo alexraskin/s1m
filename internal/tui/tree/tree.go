@@ -61,7 +61,8 @@ func build(names []string) *node {
 				parts = append(parts, p)
 			}
 		}
-		if len(parts) == 0 {
+		if len(parts) == 0 { // e.g. "/": nothing to nest under
+			root.children = append(root.children, &node{name: name, key: name})
 			continue
 		}
 		cur := root
@@ -74,13 +75,29 @@ func build(names []string) *node {
 				cur.children = append(cur.children, child)
 			}
 			if i == len(parts)-1 {
-				child.key = name
+				claimLeaf(cur, child, name, name == prefix+strings.Join(parts, "/"))
 			}
 			cur = child
 		}
 	}
 	sortTree(root)
 	return root
+}
+
+// claimLeaf makes child, under parent, the entry for name. Names that differ
+// only in empty segments ("a/b", "a//b", "a/b/") share a path, so one keeps
+// the short label (the one with no empty segments, when there is one) and
+// each other gets its own leaf labelled with its full name.
+func claimLeaf(parent, child *node, name string, canonical bool) {
+	switch {
+	case child.key == "" || child.key == name:
+		child.key = name
+	case canonical:
+		parent.children = append(parent.children, &node{name: child.key, key: child.key})
+		child.key = name
+	default:
+		parent.children = append(parent.children, &node{name: name, key: name})
+	}
 }
 
 func sortTree(n *node) {
