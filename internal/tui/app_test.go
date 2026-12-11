@@ -727,3 +727,25 @@ func TestNoRegionOpensPicker(t *testing.T) {
 		t.Fatalf("header = %q", h)
 	}
 }
+
+func TestPasteIntoSearchUpdatesPreview(t *testing.T) {
+	m, _, _, _ := setup(t)
+	press(t, m, "/")
+	if m.shownKey != "/app/db/host" {
+		t.Fatalf("search should start on the first match, shown=%q", m.shownKey)
+	}
+	_, cmd := m.Update(tea.PasteMsg{Content: "pass"})
+	drive(t, m, cmd)
+	if m.search.Selected() != "/app/db/password" {
+		t.Fatalf("paste should refilter, selected=%q", m.search.Selected())
+	}
+	if m.shownKey != "/app/db/password" {
+		t.Fatalf("preview still on %q", m.shownKey)
+	}
+	if info := infoText(m); !strings.Contains(info, "/app/db/password") {
+		t.Fatalf("info pane not updated: %q", info)
+	}
+	if !strings.Contains(m.value.GetContent(), mask) {
+		t.Fatalf("value pane not updated: %q", m.value.GetContent())
+	}
+}
