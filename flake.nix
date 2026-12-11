@@ -13,7 +13,7 @@
         "aarch64-darwin"
       ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
-      version = self.shortRev or self.dirtyShortRev or "dev";
+      version = "v" + nixpkgs.lib.trim (builtins.readFile ./VERSION);
     in
     {
       packages = forAllSystems (pkgs: {
