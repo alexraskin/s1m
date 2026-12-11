@@ -354,8 +354,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.handleKey(msg)
 	}
 
-	// Forward everything else (cursor blink etc.) to the active input.
-	return m, m.updateInputs(msg)
+	// Forward everything else (cursor blink, paste etc.) to the active input.
+	cmd := m.updateInputs(msg)
+	if m.mode == modeSearchInput && m.selectedKey() != m.shownKey {
+		// A paste refilters the results; keep the preview on the new match.
+		return m, tea.Batch(cmd, m.onSelect())
+	}
+	return m, cmd
 }
 
 func (m *Model) handlePage(msg itemsPageMsg) tea.Cmd {
