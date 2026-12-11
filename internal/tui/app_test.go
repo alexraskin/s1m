@@ -232,14 +232,56 @@ func TestStaleValueDoesNotClobberPreview(t *testing.T) {
 }
 
 func TestViewFitsWindow(t *testing.T) {
-	m, _, _, _ := setup(t)
-	for _, size := range [][2]int{{120, 30}, {80, 24}, {60, 15}} {
-		m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
-		content := m.View().Content
-		lines := strings.Split(content, "\n")
-		if len(lines) > size[1] {
-			t.Errorf("%v: %d lines", size, len(lines))
+	sizes := [][2]int{
+		{120, 30}, {80, 24}, {60, 15},
+		{60, infoHeight + minValueH + 3}, {60, infoHeight + minValueH + 2}, // info pane boundary
+		{32, 10},
+		{minWidth, minHeight}, {minWidth - 1, minHeight}, {minWidth, minHeight - 1}, {3, 1},
+	}
+	modes := map[string]func(m *Model){
+		"browse":    func(*Model) {},
+		"full help": func(m *Model) { press(t, m, "?") },
+		"search":    func(m *Model) { press(t, m, "/") },
+		"results":   func(m *Model) { press(t, m, "/", "enter") },
+		"region":    func(m *Model) { press(t, m, "R") },
+	}
+	for name, enter := range modes {
+		m, _, _, _ := setup(t)
+		enter(m)
+		m.setStatus(statusErr, "%s", strings.Repeat("a long error message ", 10))
+		for _, size := range sizes {
+			w, h := size[0], size[1]
+			m.Update(tea.WindowSizeMsg{Width: w, Height: h})
+			lines := strings.Split(m.View().Content, "\n")
+			if len(lines) > h {
+				t.Errorf("%s %dx%d: %d lines", name, w, h, len(lines))
+			}
+			for i, l := range lines {
+				if lw := ansi.StringWidth(l); lw > w {
+					t.Errorf("%s %dx%d: line %d is %d wide: %q", name, w, h, i, lw, ansi.Strip(l))
+				}
+			}
 		}
+	}
+}
+
+func TestSmallTerminalLayout(t *testing.T) {
+	m, _, _, _ := setup(t)
+	view := func(w, h int) string {
+		m.Update(tea.WindowSizeMsg{Width: w, Height: h})
+		return ansi.Strip(m.View().Content)
+	}
+	if v := view(60, infoHeight+minValueH+3); !strings.Contains(v, "Info") {
+		t.Fatalf("info pane should show at the boundary:\n%s", v)
+	}
+	if v := view(60, infoHeight+minValueH+2); strings.Contains(v, "Info") || !strings.Contains(v, "Value") {
+		t.Fatalf("below the boundary only the value pane should show:\n%s", v)
+	}
+	if v := view(32, 10); !strings.Contains(v, "Value") || !strings.Contains(v, "s1m") {
+		t.Fatalf("32x10 should still show the panes:\n%s", v)
+	}
+	if v := view(minWidth-1, minHeight); !strings.Contains(v, "s1m needs") {
+		t.Fatalf("too-small notice missing:\n%s", v)
 	}
 }
 

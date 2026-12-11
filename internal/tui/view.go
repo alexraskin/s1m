@@ -18,26 +18,42 @@ import (
 const (
 	mask       = "***************"
 	infoHeight = 7
+
+	// Below these the panes cannot be drawn and a notice is shown instead.
+	minWidth  = 16 // two 8-cell panes
+	minHeight = 5  // header + 3-row body + status
+	// minValueH is the smallest value pane shown below the info pane.
+	minValueH = 3
 )
 
 type dims struct {
-	leftW, rightW, bodyH, valueH int
+	leftW, rightW, bodyH int
+	// infoH and helpH are 0 when the terminal is too short to show them.
+	infoH, valueH, helpH int
 }
 
+// dims fits the panes to the terminal. As it shrinks, the info pane goes
+// first, then the help line; tooSmall reports when even that is not enough.
 func (m *Model) dims() dims {
-	helpH := lipgloss.Height(m.helpView())
-	bodyH := max(m.height-2-helpH, 4) // header + status
-	leftW := max(m.width/3, 20)
-	return dims{
-		leftW:  leftW,
-		rightW: max(m.width-leftW, 20),
-		bodyH:  bodyH,
-		valueH: max(bodyH-infoHeight, 3),
+	d := dims{helpH: lipgloss.Height(m.helpView())}
+	d.bodyH = m.height - 2 - d.helpH // header + status
+	if d.bodyH < minHeight-2 {
+		d.helpH = 0
+		d.bodyH = m.height - 2
 	}
+	d.leftW = max(m.width/3, min(20, m.width/2))
+	d.rightW = m.width - d.leftW
+	if d.bodyH >= infoHeight+minValueH {
+		d.infoH = infoHeight
+	}
+	d.valueH = d.bodyH - d.infoH
+	return d
 }
+
+func (m *Model) tooSmall() bool { return m.width < minWidth || m.height < minHeight }
 
 func (m *Model) layout() {
-	if m.width == 0 {
+	if m.width == 0 || m.tooSmall() {
 		return
 	}
 	d := m.dims()
@@ -134,7 +150,9 @@ func (m *Model) tagsText(it *store.Item) string {
 	return dimStyle.Render("loading…")
 }
 
-func (m *Model) helpView() string {
+func (m *Model) helpView() string { return m.fitLines(m.helpText()) }
+
+func (m *Model) helpText() string {
 	switch m.mode {
 	case modeSearchInput:
 		return dimStyle.Render("type to filter • ↑/↓ ctrl+n/p move • ctrl+u clear • ctrl+w delete word • enter/esc results • tab switch backend")
@@ -184,7 +202,13 @@ func (m *Model) regionBadge() string {
 	return regionStyle.Render(text)
 }
 
+// statusLine is the status, cut to one line of the terminal's width.
 func (m *Model) statusLine() string {
+	line, _, _ := strings.Cut(m.styledStatus(), "\n")
+	return m.fitLines(line)
+}
+
+func (m *Model) styledStatus() string {
 	switch m.statusKind {
 	case statusOK:
 		return okStyle.Render(m.status)
@@ -234,7 +258,7 @@ func (m *Model) valuePane(d dims) string {
 
 func (m *Model) infoPane(d dims) string {
 	it := m.cur().item(m.shownKey)
-	return panel("Info", infoLines(it, m.tagsText(it)), d.rightW, infoHeight, colorBorder)
+	return panel("Info", infoLines(it, m.tagsText(it)), d.rightW, d.infoH, colorBorder)
 }
 
 func (m *Model) View() tea.View {
@@ -247,9 +271,32 @@ func (m *Model) View() tea.View {
 	if m.width == 0 {
 		return v
 	}
+	if m.tooSmall() {
+		msg := fmt.Sprintf("s1m needs at least %d×%d; this terminal is %d×%d", minWidth, minHeight, m.width, m.height)
+		v.Content = m.fitLines(lipgloss.NewStyle().Width(m.width).MaxHeight(m.height).Render(msg))
+		return v
+	}
 	d := m.dims()
-	right := lipgloss.JoinVertical(lipgloss.Left, m.infoPane(d), m.valuePane(d))
-	body := lipgloss.JoinHorizontal(lipgloss.Top, m.leftPane(d), right)
-	v.Content = lipgloss.JoinVertical(lipgloss.Left, m.header(), body, m.statusLine(), m.helpView())
+	right := m.valuePane(d)
+	if d.infoH > 0 {
+		right = lipgloss.JoinVertical(lipgloss.Left, m.infoPane(d), right)
+	}
+	rows := []string{m.header(), lipgloss.JoinHorizontal(lipgloss.Top, m.leftPane(d), right), m.statusLine()}
+	if d.helpH > 0 {
+		rows = append(rows, m.helpView())
+	}
+	v.Content = lipgloss.JoinVertical(lipgloss.Left, rows...)
 	return v
+}
+
+// fitLines cuts each line of s to the terminal's width.
+func (m *Model) fitLines(s string) string {
+	if m.width <= 0 {
+		return s
+	}
+	lines := strings.Split(s, "\n")
+	for i, l := range lines {
+		lines[i] = ansi.Truncate(l, m.width, "…")
+	}
+	return strings.Join(lines, "\n")
 }
