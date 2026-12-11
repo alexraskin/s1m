@@ -20,21 +20,26 @@ type itemsPageMsg struct {
 	err     error
 }
 
+// readRef identifies a value or tag read: which item it is for, and which
+// snapshot of the backend's items that item came from.
+type readRef struct {
+	region  string
+	backend int
+	epoch   int
+	name    string
+}
+
 type valueLoadedMsg struct {
-	region    string
-	backend   int
-	name      string
+	readRef
 	value     string
 	err       error
 	copyAfter bool
 }
 
 type tagsLoadedMsg struct {
-	region  string
-	backend int
-	name    string
-	tags    map[string]string
-	err     error
+	readRef
+	tags map[string]string
+	err  error
 }
 
 type copiedMsg struct {
@@ -85,17 +90,17 @@ func nextPageCmd(region string, idx, gen int, ls *listStream) tea.Cmd {
 	}
 }
 
-func fetchCmd(ctx context.Context, region string, idx int, s store.Store, it store.Item, copyAfter bool) tea.Cmd {
+func fetchCmd(ctx context.Context, ref readRef, s store.Store, it store.Item, copyAfter bool) tea.Cmd {
 	return func() tea.Msg {
 		v, err := s.Value(ctx, it)
-		return valueLoadedMsg{region: region, backend: idx, name: it.Name, value: v, err: err, copyAfter: copyAfter}
+		return valueLoadedMsg{readRef: ref, value: v, err: err, copyAfter: copyAfter}
 	}
 }
 
-func tagsCmd(ctx context.Context, region string, idx int, t store.Tagger, it store.Item) tea.Cmd {
+func tagsCmd(ctx context.Context, ref readRef, t store.Tagger, it store.Item) tea.Cmd {
 	return func() tea.Msg {
 		tags, err := t.Tags(ctx, it)
-		return tagsLoadedMsg{region: region, backend: idx, name: it.Name, tags: tags, err: err}
+		return tagsLoadedMsg{readRef: ref, tags: tags, err: err}
 	}
 }
 

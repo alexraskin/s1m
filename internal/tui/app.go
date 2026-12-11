@@ -59,10 +59,15 @@ type backend struct {
 	// Tag lookups for backends that implement store.Tagger, by item name.
 	fetchingTags map[string]bool
 	tagErr       map[string]string
+	// epoch identifies the current item snapshot. Value and tag reads carry
+	// the epoch they started in, so replies about replaced items are dropped.
+	epoch int
 }
 
-// resetFetches forgets in-flight and failed lookups, e.g. after the items are replaced.
+// resetFetches starts a new item snapshot, forgetting in-flight and failed
+// lookups. Call it whenever the items are replaced.
 func (b *backend) resetFetches() {
+	b.epoch++
 	b.fetching = map[string]bool{}
 	b.fetchingTags = map[string]bool{}
 	b.tagErr = map[string]string{}
@@ -260,11 +265,11 @@ func (m *Model) onSelect() tea.Cmd {
 	var cmds []tea.Cmd
 	if !it.Sensitive && it.Value == nil && !b.fetching[it.Name] {
 		b.fetching[it.Name] = true
-		cmds = append(cmds, fetchCmd(m.ctx, m.region, m.active, b.store, *it, false))
+		cmds = append(cmds, m.fetch(*it, false))
 	}
 	if t, ok := b.store.(store.Tagger); ok && it.Tags == nil && !b.fetchingTags[it.Name] && b.tagErr[it.Name] == "" {
 		b.fetchingTags[it.Name] = true
-		cmds = append(cmds, tagsCmd(m.ctx, m.region, m.active, t, *it))
+		cmds = append(cmds, tagsCmd(m.ctx, m.readOf(*it), t, *it))
 	}
 	return tea.Batch(cmds...)
 }
@@ -293,11 +298,31 @@ func (m *Model) toggleReveal() tea.Cmd {
 		return nil
 	}
 	b.fetching[it.Name] = true
-	return fetchCmd(m.ctx, m.region, m.active, b.store, *it, false)
+	return m.fetch(*it, false)
+}
+
+// readOf identifies a read of it in the active backend's current snapshot.
+func (m *Model) readOf(it store.Item) readRef {
+	return readRef{region: m.region, backend: m.active, epoch: m.cur().epoch, name: it.Name}
+}
+
+// fetch reads it's value from the active backend.
+func (m *Model) fetch(it store.Item, copyAfter bool) tea.Cmd {
+	return fetchCmd(m.ctx, m.readOf(it), m.cur().store, it, copyAfter)
+}
+
+// readFor finds the backend a value or tag reply is for. It is nil when the
+// backend is unknown or its items were replaced since the read started.
+func (m *Model) readFor(r readRef) *backend {
+	b := m.backendOf(r.region, r.backend)
+	if b == nil || b.epoch != r.epoch {
+		return nil
+	}
+	return b
 }
 
 func (m *Model) handleTags(msg tagsLoadedMsg) {
-	b := m.backendOf(msg.region, msg.backend)
+	b := m.readFor(msg.readRef)
 	if b == nil {
 		return
 	}
@@ -417,8 +442,12 @@ func (m *Model) handlePage(msg itemsPageMsg) tea.Cmd {
 }
 
 func (m *Model) handleValue(msg valueLoadedMsg) tea.Cmd {
-	b := m.backendOf(msg.region, msg.backend)
+	b := m.readFor(msg.readRef)
 	if b == nil {
+		// The items were reloaded, so this value may predate a rotation.
+		if msg.copyAfter {
+			m.setStatus(statusWarn, "%s was reloaded before the copy finished; copy again", msg.name)
+		}
 		return nil
 	}
 	delete(b.fetching, msg.name)
@@ -548,9 +577,8 @@ func (m *Model) copyValue() tea.Cmd {
 	if it.Value != nil {
 		return copyCmd(m.writeClipboard, "value of "+it.Name, *it.Value)
 	}
-	b := m.cur()
-	b.fetching[it.Name] = true
-	return fetchCmd(m.ctx, m.region, m.active, b.store, *it, true)
+	m.cur().fetching[it.Name] = true
+	return m.fetch(*it, true)
 }
 
 func (m *Model) updateInputs(msg tea.Msg) tea.Cmd {
