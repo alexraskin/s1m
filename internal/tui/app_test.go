@@ -1,0 +1,457 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/aws/smithy-go"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/alexraskin/s1m/internal/store"
+)
+
+type fakeStore struct {
+	kind   store.Kind
+	items  []store.Item
+	values map[string]string // lazily returned by Value
+}
+
+func (f *fakeStore) Kind() store.Kind { return f.kind }
+func (f *fakeStore) Label() string    { return string(f.kind) }
+func (f *fakeStore) List(_ context.Context, page func([]store.Item) error) error {
+	return page(append([]store.Item(nil), f.items...))
+}
+
+func (f *fakeStore) Value(_ context.Context, it store.Item) (string, error) {
+	if v, ok := f.values[it.Name]; ok {
+		return v, nil
+	}
+	if it.Value != nil {
+		return *it.Value, nil
+	}
+	return "", errors.New("no value")
+}
+
+func strp(s string) *string { return &s }
+
+func newFakes() (*fakeStore, *fakeStore) {
+	ssm := &fakeStore{kind: store.KindSSM, items: []store.Item{
+		{Kind: store.KindSSM, Name: "/app/db/host", Value: strp("db.local"), Type: "String"},
+		{Kind: store.KindSSM, Name: "/app/db/password", Value: strp("hunter2"), Type: "SecureString", Sensitive: true},
+	}}
+	sm := &fakeStore{
+		kind: store.KindSecretsManager,
+		items: []store.Item{
+			{Kind: store.KindSecretsManager, Name: "prod/api", Sensitive: true},
+		},
+		values: map[string]string{"prod/api": `{"token":"abc"}`},
+	}
+	return ssm, sm
+}
+
+// drive runs a command and feeds every resulting message back into the model,
+// like the Bubble Tea runtime would (minus terminal-only commands).
+func drive(t *testing.T, m *Model, cmd tea.Cmd) {
+	t.Helper()
+	queue := []tea.Cmd{cmd}
+	for len(queue) > 0 {
+		c := queue[0]
+		queue = queue[1:]
+		if c == nil {
+			continue
+		}
+		switch msg := runQuick(c).(type) {
+		case nil:
+		case tea.BatchMsg:
+			queue = append(queue, msg...)
+		case itemsPageMsg, valueLoadedMsg, tagsLoadedMsg, copiedMsg:
+			_, next := m.Update(msg)
+			queue = append(queue, next)
+		}
+	}
+}
+
+// runQuick runs a command, giving up on slow ones (cursor blink timers).
+func runQuick(c tea.Cmd) tea.Msg {
+	ch := make(chan tea.Msg, 1)
+	go func() { ch <- c() }()
+	select {
+	case msg := <-ch:
+		return msg
+	case <-time.After(50 * time.Millisecond):
+		return nil
+	}
+}
+
+func press(t *testing.T, m *Model, keys ...string) {
+	t.Helper()
+	for _, k := range keys {
+		var msg tea.KeyPressMsg
+		switch k {
+		case "esc":
+			msg = tea.KeyPressMsg{Code: tea.KeyEscape}
+		case "enter":
+			msg = tea.KeyPressMsg{Code: tea.KeyEnter}
+		case "tab":
+			msg = tea.KeyPressMsg{Code: tea.KeyTab}
+		default:
+			r := []rune(k)[0]
+			msg = tea.KeyPressMsg{Code: r, Text: k}
+		}
+		_, cmd := m.Update(msg)
+		drive(t, m, cmd)
+	}
+}
+
+func setup(t *testing.T) (*Model, *fakeStore, *fakeStore, *[]string) {
+	t.Helper()
+	ssm, sm := newFakes()
+	m := New(context.Background(), []store.Store{ssm, sm}, 0)
+	var clip []string
+	m.writeClipboard = func(s string) error { clip = append(clip, s); return nil }
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	drive(t, m, m.Init())
+	return m, ssm, sm, &clip
+}
+
+func TestBrowseMasksAndReveals(t *testing.T) {
+	m, _, _, _ := setup(t)
+	press(t, m, "G") // /app/db/password
+	if m.selectedKey() != "/app/db/password" {
+		t.Fatalf("selected %q", m.selectedKey())
+	}
+	if !strings.Contains(m.value.GetContent(), mask) {
+		t.Fatalf("secure value not masked: %q", m.value.GetContent())
+	}
+	press(t, m, "v")
+	if m.value.GetContent() != "hunter2" {
+		t.Fatalf("reveal failed: %q", m.value.GetContent())
+	}
+	press(t, m, "k")
+	press(t, m, "j")
+	if !strings.Contains(m.value.GetContent(), mask) {
+		t.Fatal("reveal should reset when selection changes")
+	}
+}
+
+func TestCopy(t *testing.T) {
+	m, _, _, clip := setup(t)
+	press(t, m, "G", "c", "y")
+	if want := []string{"hunter2", "/app/db/password"}; strings.Join(*clip, ",") != strings.Join(want, ",") {
+		t.Fatalf("clipboard = %v", *clip)
+	}
+}
+
+func TestSwitchBackendLazy(t *testing.T) {
+	m, _, _, clip := setup(t)
+	if m.backends[1].loaded {
+		t.Fatal("second backend should load lazily")
+	}
+	press(t, m, "tab")
+	if !m.backends[1].loaded || m.selectedKey() != "" {
+		t.Fatalf("loaded=%v selected=%q", m.backends[1].loaded, m.selectedKey())
+	}
+	press(t, m, "G")
+	it := m.selected()
+	if it == nil || it.Value == nil || *it.Value != `{"token":"abc"}` {
+		t.Fatalf("value not fetched on select: %+v", it)
+	}
+	press(t, m, "v")
+	if !strings.Contains(m.value.GetContent(), "\n  \"token\"") {
+		t.Fatalf("JSON not pretty-printed: %q", m.value.GetContent())
+	}
+	press(t, m, "c")
+	if (*clip)[len(*clip)-1] != `{"token":"abc"}` {
+		t.Fatalf("copy should use raw value, got %v", *clip)
+	}
+}
+
+func TestStaleValueDoesNotClobberPreview(t *testing.T) {
+	m, _, _, _ := setup(t)
+	press(t, m, "tab")
+	// Value arrives for a secret that is no longer shown.
+	m.shownKey = "other"
+	m.Update(valueLoadedMsg{backend: 1, name: "prod/api", value: "late"})
+	if got := m.value.GetContent(); strings.Contains(got, "late") {
+		t.Fatalf("stale value rendered: %q", got)
+	}
+	if v := m.backends[1].item("prod/api").Value; v == nil || *v != "late" {
+		t.Fatal("value should still be cached")
+	}
+}
+
+func TestViewFitsWindow(t *testing.T) {
+	m, _, _, _ := setup(t)
+	for _, size := range [][2]int{{120, 30}, {80, 24}, {60, 15}} {
+		m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		content := m.View().Content
+		lines := strings.Split(content, "\n")
+		if len(lines) > size[1] {
+			t.Errorf("%v: %d lines", size, len(lines))
+		}
+	}
+}
+
+func typeText(t *testing.T, m *Model, s string) {
+	t.Helper()
+	for _, r := range s {
+		_, cmd := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+		drive(t, m, cmd)
+	}
+}
+
+func TestSearchFlow(t *testing.T) {
+	m, _, _, clip := setup(t)
+	press(t, m, "/")
+	if m.mode != modeSearchInput || m.search.Shown() != 2 {
+		t.Fatalf("mode=%v shown=%d", m.mode, m.search.Shown())
+	}
+
+	// Letters go to the query, never to commands (r would reload).
+	typeText(t, m, "dpassr")
+	if m.mode != modeSearchInput || m.cur().loading {
+		t.Fatalf("command fired while typing: mode=%v loading=%v", m.mode, m.cur().loading)
+	}
+	if m.search.Shown() != 1 || m.selectedKey() != "/app/db/password" {
+		t.Fatalf("shown=%d selected=%q", m.search.Shown(), m.selectedKey())
+	}
+	if !strings.Contains(m.leftPane(m.dims()), "ssm 1/2") {
+		t.Error("title should show match counts")
+	}
+
+	press(t, m, "esc")
+	if m.mode != modeSearchNav {
+		t.Fatalf("esc should switch to results, mode=%v", m.mode)
+	}
+	press(t, m, "c")
+	if (*clip)[len(*clip)-1] != "hunter2" {
+		t.Fatalf("copy from results: %v", *clip)
+	}
+
+	press(t, m, "esc")
+	if m.mode != modeBrowse || m.search.Input.Value() != "" {
+		t.Fatalf("mode=%v query=%q", m.mode, m.search.Input.Value())
+	}
+	if m.selectedKey() != "/app/db/password" {
+		t.Fatalf("tree should land on the match, got %q", m.selectedKey())
+	}
+}
+
+func TestSearchSwitchBackendRequeries(t *testing.T) {
+	m, _, _, _ := setup(t)
+	press(t, m, "/")
+	typeText(t, m, "api")
+	if m.search.Shown() != 0 {
+		t.Fatalf("SSM should have no match, shown=%d", m.search.Shown())
+	}
+	press(t, m, "tab")
+	if m.mode != modeSearchInput || m.search.Shown() != 1 || m.selectedKey() != "prod/api" {
+		t.Fatalf("mode=%v shown=%d selected=%q", m.mode, m.search.Shown(), m.selectedKey())
+	}
+	if it := m.selected(); it.Value == nil {
+		t.Fatal("selected secret should be fetched")
+	}
+}
+
+// gatedStore lists one page per item. After the first page, each page waits
+// for a value on release, so tests can observe a load part-way through.
+type gatedStore struct {
+	names   []string
+	release chan struct{}
+}
+
+func (g *gatedStore) Kind() store.Kind { return store.KindSecretsManager }
+func (g *gatedStore) Label() string    { return "gated" }
+func (g *gatedStore) Value(context.Context, store.Item) (string, error) {
+	return "v", nil
+}
+
+func (g *gatedStore) List(ctx context.Context, page func([]store.Item) error) error {
+	for i, n := range g.names {
+		if i > 0 {
+			select {
+			case <-g.release:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		if err := page([]store.Item{{Name: n, Sensitive: true}}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func nextPage(t *testing.T, c tea.Cmd) itemsPageMsg {
+	t.Helper()
+	msg, ok := runQuick(c).(itemsPageMsg)
+	if !ok {
+		t.Fatal("expected a page")
+	}
+	return msg
+}
+
+func TestFirstLoadStreams(t *testing.T) {
+	g := &gatedStore{names: []string{"b/two", "a/one"}, release: make(chan struct{})}
+	m := New(context.Background(), []store.Store{g}, 0)
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+
+	_, next := m.Update(nextPage(t, m.Init()))
+	b := m.cur()
+	if b.loaded || !b.loading || len(b.items) != 1 || b.item("b/two") == nil {
+		t.Fatalf("first page not shown: loaded=%v loading=%v items=%+v", b.loaded, b.loading, b.items)
+	}
+	if !strings.Contains(m.header(), "(1…)") {
+		t.Fatalf("header should show progress: %q", m.header())
+	}
+
+	close(g.release)
+	drive(t, m, next)
+	if !b.loaded || b.loading || len(b.items) != 2 || b.items[0].Name != "a/one" {
+		t.Fatalf("final listing wrong: loaded=%v items=%+v", b.loaded, b.items)
+	}
+}
+
+func TestReloadSwapsWhenComplete(t *testing.T) {
+	g := &gatedStore{names: []string{"x"}, release: make(chan struct{})}
+	m := New(context.Background(), []store.Store{g}, 0)
+	drive(t, m, m.Init())
+
+	g.names = []string{"y", "z"}
+	_, next := m.Update(nextPage(t, m.reload(0)))
+	b := m.cur()
+	if len(b.items) != 1 || b.item("x") == nil || len(b.incoming) != 1 {
+		t.Fatalf("reload should build off-screen: items=%+v incoming=%+v", b.items, b.incoming)
+	}
+
+	close(g.release)
+	drive(t, m, next)
+	if len(b.items) != 2 || b.item("x") != nil || b.incoming != nil {
+		t.Fatalf("reload not swapped in: %+v", b.items)
+	}
+}
+
+func TestSupersededLoadIsDropped(t *testing.T) {
+	m, _, _, _ := setup(t)
+	stale := m.reload(0)
+	fresh := m.reload(0) // cancels the first load
+	for {
+		msg := nextPage(t, stale)
+		m.Update(msg)
+		if msg.done {
+			break
+		}
+		stale = nextPageCmd(msg.backend, msg.gen, msg.stream)
+	}
+	if m.statusKind == statusErr || !m.cur().loading {
+		t.Fatalf("stale load leaked into state: status=%q loading=%v", m.status, m.cur().loading)
+	}
+	drive(t, m, fresh)
+	if b := m.cur(); b.loading || len(b.items) != 2 {
+		t.Fatalf("fresh load did not finish: %+v", b.items)
+	}
+}
+
+func TestValueScrolls(t *testing.T) {
+	m, _, sm, _ := setup(t)
+	var long []string
+	for i := range 100 {
+		long = append(long, fmt.Sprintf("line %d", i))
+	}
+	sm.values["prod/api"] = strings.Join(long, "\n")
+	sm.items[0].Sensitive = false
+	press(t, m, "tab", "G")
+	if m.value.YOffset() != 0 || !strings.Contains(m.valuePane(m.dims()), "0% (J/K)") {
+		t.Fatalf("long value should start at top with a scroll hint: offset=%d", m.value.YOffset())
+	}
+	press(t, m, "J", "J")
+	if m.value.YOffset() != 2 || m.selectedKey() != "prod/api" {
+		t.Fatalf("J should scroll the value, not the tree: offset=%d selected=%q", m.value.YOffset(), m.selectedKey())
+	}
+	press(t, m, "K")
+	if m.value.YOffset() != 1 {
+		t.Fatalf("K: offset=%d", m.value.YOffset())
+	}
+
+	// Also while moving through search results.
+	press(t, m, "/", "enter")
+	_, cmd := m.Update(tea.KeyPressMsg{Code: 'f', Mod: tea.ModCtrl})
+	drive(t, m, cmd)
+	if m.mode != modeSearchNav || m.value.YOffset() <= 1 {
+		t.Fatalf("ctrl+f in search: mode=%v offset=%d", m.mode, m.value.YOffset())
+	}
+}
+
+type taggedStore struct {
+	*fakeStore
+	tags  map[string]map[string]string
+	err   error
+	calls int
+}
+
+func (s *taggedStore) Tags(_ context.Context, it store.Item) (map[string]string, error) {
+	s.calls++
+	if s.err != nil {
+		return nil, s.err
+	}
+	if t, ok := s.tags[it.Name]; ok {
+		return t, nil
+	}
+	return map[string]string{}, nil
+}
+
+func infoText(m *Model) string { return ansi.Strip(m.infoPane(m.dims())) }
+
+func TestTagsShownInInfo(t *testing.T) {
+	ssm, sm := newFakes()
+	ts := &taggedStore{fakeStore: ssm, tags: map[string]map[string]string{
+		"/app/db/password": {"team": "core", "env": "prod"},
+	}}
+	sm.items[0].Tags = map[string]string{"owner": "api"} // from the listing
+	m := New(context.Background(), []store.Store{ts, sm}, 0)
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	drive(t, m, m.Init())
+
+	press(t, m, "G") // /app/db/password
+	if got := infoText(m); !strings.Contains(got, "env=prod, team=core") {
+		t.Fatalf("lazy tags not shown sorted:\n%s", got)
+	}
+	press(t, m, "k") // /app/db/host has no tags
+	if got := infoText(m); !strings.Contains(got, "none") {
+		t.Fatalf("untagged item should say none:\n%s", got)
+	}
+	press(t, m, "j")
+	if ts.calls != 2 {
+		t.Fatalf("tags should be fetched once per item, got %d calls", ts.calls)
+	}
+
+	press(t, m, "tab", "G")
+	if got := infoText(m); !strings.Contains(got, "owner=api") {
+		t.Fatalf("listed tags not shown:\n%s", got)
+	}
+}
+
+func TestTagsErrorStaysInInfo(t *testing.T) {
+	ssm, sm := newFakes()
+	ts := &taggedStore{fakeStore: ssm, err: &smithy.GenericAPIError{Code: "AccessDeniedException"}}
+	m := New(context.Background(), []store.Store{ts, sm}, 0)
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	drive(t, m, m.Init())
+
+	press(t, m, "G")
+	if got := infoText(m); !strings.Contains(got, "unavailable: AccessDeniedException") {
+		t.Fatalf("tag error not shown:\n%s", got)
+	}
+	if m.statusKind == statusErr {
+		t.Fatalf("tag errors should not take over the status line: %q", m.status)
+	}
+	press(t, m, "k", "j")
+	if ts.calls != 2 {
+		t.Fatalf("failed lookups should not retry on every selection, got %d calls", ts.calls)
+	}
+}
