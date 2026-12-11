@@ -8,9 +8,9 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/YumaFuu/s1m/internal/aws"
-	"github.com/YumaFuu/s1m/internal/store"
-	"github.com/YumaFuu/s1m/internal/tui"
+	"github.com/alexraskin/s1m/internal/aws"
+	"github.com/alexraskin/s1m/internal/store"
+	"github.com/alexraskin/s1m/internal/tui"
 )
 
 var Version string

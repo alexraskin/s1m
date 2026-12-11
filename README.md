@@ -22,6 +22,16 @@ A TUI for AWS Parameter Store and Secrets Manager.
 * Secrets Manager is read-only. Values are fetched only when you select a secret, and JSON is pretty-printed
 * Copy the value or name of a parameter or secret
 
+## Installation
+
+```bash
+# Homebrew
+brew install alexraskin/tap/s1m
+
+# Go
+go install github.com/alexraskin/s1m/cmd/s1m@latest
+```
+
 ## Usage
 
 ```bash

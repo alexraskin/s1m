@@ -9,7 +9,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/YumaFuu/s1m/internal/store"
+	"github.com/alexraskin/s1m/internal/store"
 )
 
 type fakeStore struct {

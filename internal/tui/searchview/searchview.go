@@ -9,7 +9,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/YumaFuu/s1m/internal/search"
+	"github.com/alexraskin/s1m/internal/search"
 )
 
 var (

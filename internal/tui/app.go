@@ -14,9 +14,9 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/atotto/clipboard"
 
-	"github.com/YumaFuu/s1m/internal/store"
-	"github.com/YumaFuu/s1m/internal/tui/searchview"
-	"github.com/YumaFuu/s1m/internal/tui/tree"
+	"github.com/alexraskin/s1m/internal/store"
+	"github.com/alexraskin/s1m/internal/tui/searchview"
+	"github.com/alexraskin/s1m/internal/tui/tree"
 )
 
 type mode int

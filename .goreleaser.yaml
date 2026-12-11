@@ -16,7 +16,7 @@ builds:
   - env:
       - CGO_ENABLED=0
     binary: s1m
-    main: ./cmd/cli/
+    main: ./cmd/s1m/
     ldflags:
       - -s -w
       - -X main.Version=v{{.Version}}
@@ -49,6 +49,6 @@ changelog:
 
 brews:
   - repository:
-      owner: YumaFuu
+      owner: alexraskin
       name: homebrew-tap
       token: "{{ .Env.TAP_GITHUB_TOKEN }}"

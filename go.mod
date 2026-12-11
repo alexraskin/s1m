@@ -1,4 +1,4 @@
-module github.com/YumaFuu/s1m
+module github.com/alexraskin/s1m
 
 go 1.27.5
 

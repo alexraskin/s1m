@@ -8,11 +8,11 @@ golangci-lint = "2.16.0"
 
 [tasks.build]
 description = "Build the s1m binary into bin/"
-run = "go build -o bin/s1m ./cmd/cli"
+run = "go build -o bin/s1m ./cmd/s1m"
 
 [tasks.run]
 description = "Run s1m"
-run = "go run ./cmd/cli"
+run = "go run ./cmd/s1m"
 
 [tasks.test]
 description = "Run tests with the race detector"
