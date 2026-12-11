@@ -17,8 +17,10 @@ var Version string
 
 func main() {
 	var v, h bool
+	var source string
 	flag.BoolVar(&v, "v", false, "Show version")
 	flag.BoolVar(&h, "h", false, "Show help")
+	flag.StringVar(&source, "source", "ssm", "Backend to open first: ssm, secretsmanager (sm)")
 	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, "Usage: s1m [flags]")
 		fmt.Fprintln(os.Stderr, "Flags:")
@@ -35,22 +37,31 @@ func main() {
 		return
 	}
 
-	if err := run(); err != nil {
+	if err := run(source); err != nil {
 		fmt.Fprintln(os.Stderr, "s1m:", err)
 		os.Exit(1)
 	}
 }
 
-func run() error {
-	ctx := context.Background()
+func run(source string) error {
+	var start int
+	switch source {
+	case "ssm":
+		start = 0
+	case "secretsmanager", "sm":
+		start = 1
+	default:
+		return fmt.Errorf("unknown -source %q (want ssm or secretsmanager)", source)
+	}
 
+	ctx := context.Background()
 	cfg, err := aws.Load(ctx)
 	if err != nil {
 		return err
 	}
 
-	stores := []store.Store{store.NewSSM(cfg)}
+	stores := []store.Store{store.NewSSM(cfg), store.NewSecretsManager(cfg)}
 
-	_, err = tea.NewProgram(tui.New(ctx, stores, 0)).Run()
+	_, err = tea.NewProgram(tui.New(ctx, stores, start)).Run()
 	return err
 }
