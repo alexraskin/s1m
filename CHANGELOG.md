@@ -1,5 +1,9 @@
 # Changelog
 
+## [v2.0.5](https://github.com/alexraskin/s1m/compare/v2.0.4...v2.0.5) - 2026-12-11
+
+- Print release tag in nix builds by @alexraskin in https://github.com/alexraskin/s1m/pull/15
+
 ## [v2.0.4](https://github.com/alexraskin/s1m/compare/v2.0.3...v2.0.4) - 2026-12-11
 
 - Read masked secrets only on reveal or copy by @alexraskin in https://github.com/alexraskin/s1m/pull/8
