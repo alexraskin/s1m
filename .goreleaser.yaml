@@ -26,7 +26,7 @@ builds:
       - darwin
 
 archives:
-  - format: tar.gz
+  - formats: [tar.gz]
     # this name template makes the OS and Arch compatible with the results of `uname`.
     name_template: >-
       {{ .ProjectName }}_
@@ -38,7 +38,7 @@ archives:
     # use zip for windows archives
     format_overrides:
       - goos: windows
-        format: zip
+        formats: [zip]
 
 changelog:
   sort: asc
@@ -47,8 +47,25 @@ changelog:
       - "^docs:"
       - "^test:"
 
-brews:
-  - repository:
+homebrew_casks:
+  - name: s1m
+    binaries: [s1m]
+    directory: Casks
+    homepage: https://github.com/alexraskin/s1m
+    description: TUI for browsing AWS SSM Parameter Store and Secrets Manager
+    license: MIT
+    repository:
       owner: alexraskin
       name: homebrew-tap
       token: "{{ .Env.TAP_GITHUB_TOKEN }}"
+    commit_author:
+      name: goreleaserbot
+      email: bot@goreleaser.com
+    # The binary isn't signed or notarized. Homebrew quarantines what casks
+    # download, so Gatekeeper would refuse to run it; clear the flag on install.
+    hooks:
+      post:
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/s1m"]
+          end
