@@ -58,10 +58,10 @@ func (m *Model) refreshPreview() {
 	switch {
 	case it == nil:
 		m.value.SetContent("")
-	case it.Value == nil:
-		m.value.SetContent(dimStyle.Render("loading…"))
 	case it.Sensitive && !m.revealed:
 		m.value.SetContent(mask + "\n\n" + dimStyle.Render("press v to reveal"))
+	case it.Value == nil:
+		m.value.SetContent(dimStyle.Render("loading…"))
 	default:
 		m.value.SetContent(displayValue(*it))
 	}

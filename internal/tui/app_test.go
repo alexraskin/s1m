@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,6 +20,10 @@ type fakeStore struct {
 	kind   store.Kind
 	items  []store.Item
 	values map[string]string // lazily returned by Value
+	errs   map[string]error  // returned by Value instead of a value
+
+	mu    sync.Mutex
+	reads map[string]int // Value calls by item name
 }
 
 func (f *fakeStore) Kind() store.Kind { return f.kind }
@@ -27,7 +32,22 @@ func (f *fakeStore) List(_ context.Context, page func([]store.Item) error) error
 	return page(append([]store.Item(nil), f.items...))
 }
 
+func (f *fakeStore) readsOf(name string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.reads[name]
+}
+
 func (f *fakeStore) Value(_ context.Context, it store.Item) (string, error) {
+	f.mu.Lock()
+	if f.reads == nil {
+		f.reads = map[string]int{}
+	}
+	f.reads[it.Name]++
+	f.mu.Unlock()
+	if err, ok := f.errs[it.Name]; ok {
+		return "", err
+	}
 	if v, ok := f.values[it.Name]; ok {
 		return v, nil
 	}
@@ -40,10 +60,14 @@ func (f *fakeStore) Value(_ context.Context, it store.Item) (string, error) {
 func strp(s string) *string { return &s }
 
 func newFakes() (*fakeStore, *fakeStore) {
-	ssm := &fakeStore{kind: store.KindSSM, items: []store.Item{
-		{Kind: store.KindSSM, Name: "/app/db/host", Value: strp("db.local"), Type: "String"},
-		{Kind: store.KindSSM, Name: "/app/db/password", Value: strp("hunter2"), Type: "SecureString", Sensitive: true},
-	}}
+	ssm := &fakeStore{
+		kind: store.KindSSM,
+		items: []store.Item{
+			{Kind: store.KindSSM, Name: "/app/db/host", Type: "String"},
+			{Kind: store.KindSSM, Name: "/app/db/password", Type: "SecureString", Sensitive: true},
+		},
+		values: map[string]string{"/app/db/host": "db.local", "/app/db/password": "hunter2"},
+	}
 	sm := &fakeStore{
 		kind: store.KindSecretsManager,
 		items: []store.Item{
@@ -177,10 +201,13 @@ func TestSwitchBackendLazy(t *testing.T) {
 	}
 	press(t, m, "G")
 	it := m.selected()
-	if it == nil || it.Value == nil || *it.Value != `{"token":"abc"}` {
-		t.Fatalf("value not fetched on select: %+v", it)
+	if it == nil || it.Value != nil {
+		t.Fatalf("secret should not be fetched on select: %+v", it)
 	}
 	press(t, m, "v")
+	if it.Value == nil || *it.Value != `{"token":"abc"}` {
+		t.Fatalf("value not fetched on reveal: %+v", it)
+	}
 	if !strings.Contains(m.value.GetContent(), "\n  \"token\"") {
 		t.Fatalf("JSON not pretty-printed: %q", m.value.GetContent())
 	}
@@ -199,8 +226,8 @@ func TestStaleValueDoesNotClobberPreview(t *testing.T) {
 	if got := m.value.GetContent(); strings.Contains(got, "late") {
 		t.Fatalf("stale value rendered: %q", got)
 	}
-	if v := m.backends[1].item("prod/api").Value; v == nil || *v != "late" {
-		t.Fatal("value should still be cached")
+	if v := m.backends[1].item("prod/api").Value; v != nil {
+		t.Fatalf("a secret that is not revealed should not be cached, got %q", *v)
 	}
 }
 
@@ -272,8 +299,110 @@ func TestSearchSwitchBackendRequeries(t *testing.T) {
 	if m.mode != modeSearchInput || m.search.Shown() != 1 || m.selectedKey() != "prod/api" {
 		t.Fatalf("mode=%v shown=%d selected=%q", m.mode, m.search.Shown(), m.selectedKey())
 	}
-	if it := m.selected(); it.Value == nil {
-		t.Fatal("selected secret should be fetched")
+	if it := m.selected(); it.Value != nil {
+		t.Fatal("selected secret should not be fetched before reveal")
+	}
+}
+
+func TestBrowsingDoesNotReadSecrets(t *testing.T) {
+	m, ssm, sm, _ := setup(t)
+	press(t, m, "G", "k", "j", "g", "G")
+	press(t, m, "tab", "G", "g", "tab")
+	press(t, m, "/")
+	typeText(t, m, "pass")
+	press(t, m, "enter", "esc")
+	pickRegion(t, m, "eu-west-1")
+	pickRegion(t, m, testRegion)
+
+	if n := ssm.readsOf("/app/db/password") + sm.readsOf("prod/api"); n != 0 {
+		t.Fatalf("browsing read %d sensitive values", n)
+	}
+	if ssm.readsOf("/app/db/host") == 0 {
+		t.Fatal("plain values should still load on select")
+	}
+	for _, b := range m.regions[testRegion] {
+		for _, it := range b.items {
+			if it.Sensitive && it.Value != nil {
+				t.Fatalf("%s holds a value after browsing", it.Name)
+			}
+		}
+	}
+}
+
+func TestRevealFetchesHideReleases(t *testing.T) {
+	m, ssm, _, _ := setup(t)
+	press(t, m, "G", "v")
+	it := m.cur().item("/app/db/password")
+	if ssm.readsOf(it.Name) != 1 || m.value.GetContent() != "hunter2" {
+		t.Fatalf("reads=%d content=%q", ssm.readsOf(it.Name), m.value.GetContent())
+	}
+	press(t, m, "v")
+	if it.Value != nil || !strings.Contains(m.value.GetContent(), mask) {
+		t.Fatalf("hide should mask and release: value=%v content=%q", it.Value, m.value.GetContent())
+	}
+	press(t, m, "v")
+	if ssm.readsOf(it.Name) != 2 || m.value.GetContent() != "hunter2" {
+		t.Fatalf("second reveal: reads=%d content=%q", ssm.readsOf(it.Name), m.value.GetContent())
+	}
+	press(t, m, "k")
+	if it.Value != nil {
+		t.Fatal("leaving a revealed item should release its value")
+	}
+}
+
+func TestCopySensitiveWithoutReveal(t *testing.T) {
+	m, ssm, _, clip := setup(t)
+	press(t, m, "G", "c")
+	it := m.cur().item("/app/db/password")
+	if strings.Join(*clip, ",") != "hunter2" || ssm.readsOf(it.Name) != 1 {
+		t.Fatalf("clip=%v reads=%d", *clip, ssm.readsOf(it.Name))
+	}
+	if it.Value != nil || !strings.Contains(m.value.GetContent(), mask) {
+		t.Fatalf("copy should not cache or reveal: value=%v content=%q", it.Value, m.value.GetContent())
+	}
+}
+
+func TestRegionSwitchReleasesRevealed(t *testing.T) {
+	m, ssm, _, _ := setup(t)
+	press(t, m, "G", "v")
+	it := m.cur().item("/app/db/password")
+	if it.Value == nil {
+		t.Fatal("reveal should fetch")
+	}
+	pickRegion(t, m, "eu-west-1")
+	if it.Value != nil {
+		t.Fatal("switching region should release the revealed value")
+	}
+	pickRegion(t, m, testRegion)
+	if m.revealed || !strings.Contains(m.value.GetContent(), mask) || ssm.readsOf(it.Name) != 1 {
+		t.Fatalf("revealed=%v reads=%d content=%q", m.revealed, ssm.readsOf(it.Name), m.value.GetContent())
+	}
+}
+
+func TestLateRevealReplyDropped(t *testing.T) {
+	m, _, _, _ := setup(t)
+	press(t, m, "G")
+	// Reveal, then hide before the reply lands.
+	_, cmd := m.Update(tea.KeyPressMsg{Code: 'v', Text: "v"})
+	press(t, m, "v")
+	drive(t, m, cmd)
+	if v := m.cur().item("/app/db/password").Value; v != nil {
+		t.Fatalf("reply after hide was cached: %q", *v)
+	}
+	if !strings.Contains(m.value.GetContent(), mask) {
+		t.Fatalf("content = %q", m.value.GetContent())
+	}
+}
+
+func TestRevealErrorRemasks(t *testing.T) {
+	m, ssm, _, _ := setup(t)
+	ssm.errs = map[string]error{"/app/db/password": &smithy.GenericAPIError{Code: "AccessDeniedException"}}
+	press(t, m, "G", "v")
+	if m.revealed || !strings.Contains(m.value.GetContent(), mask) {
+		t.Fatalf("revealed=%v content=%q", m.revealed, m.value.GetContent())
+	}
+	if m.statusKind != statusErr {
+		t.Fatalf("status = %q", m.status)
 	}
 }
 

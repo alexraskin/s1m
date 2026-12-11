@@ -21,7 +21,7 @@ A TUI for AWS Parameter Store and Secrets Manager.
 * Shows which region you're in, and `R` switches regions without restarting
 * Read-only: s1m never creates, changes or deletes anything
 * JSON secrets are pretty-printed
-* Built for large accounts: the list fills in page by page, and values are fetched only when you select an item
+* Built for large accounts: the list fills in page by page; plain values load when you select an item, masked secrets only when you reveal or copy them
 * Copy the value or name of a parameter or secret
 
 ## Installation
