@@ -1,5 +1,13 @@
 # Changelog
 
+## [v2.0.4](https://github.com/alexraskin/s1m/compare/v2.0.3...v2.0.4) - 2026-12-11
+
+- Read masked secrets only on reveal or copy by @alexraskin in https://github.com/alexraskin/s1m/pull/8
+- Keep the preview on the selected match after a paste by @alexraskin in https://github.com/alexraskin/s1m/pull/11
+- Show failed value reads in the value pane (and re-land #10) by @alexraskin in https://github.com/alexraskin/s1m/pull/12
+- Fit the layout to small terminals by @alexraskin in https://github.com/alexraskin/s1m/pull/14
+- Keep names that differ only in empty segments apart in the tree by @alexraskin in https://github.com/alexraskin/s1m/pull/13
+
 ## [v2.0.3](https://github.com/alexraskin/s1m/compare/v2.0.2...v2.0.3) - 2026-12-11
 
 - Show the current region and switch regions in-app by @alexraskin in https://github.com/alexraskin/s1m/pull/6
