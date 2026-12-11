@@ -222,7 +222,7 @@ func TestStaleValueDoesNotClobberPreview(t *testing.T) {
 	press(t, m, "tab")
 	// Value arrives for a secret that is no longer shown.
 	m.shownKey = "other"
-	m.Update(valueLoadedMsg{region: testRegion, backend: 1, name: "prod/api", value: "late"})
+	m.Update(valueLoadedMsg{readRef: m.readOf(*m.cur().item("prod/api")), value: "late"})
 	if got := m.value.GetContent(); strings.Contains(got, "late") {
 		t.Fatalf("stale value rendered: %q", got)
 	}
@@ -394,15 +394,50 @@ func TestLateRevealReplyDropped(t *testing.T) {
 	}
 }
 
-func TestRevealErrorRemasks(t *testing.T) {
+func valueText(m *Model) string { return ansi.Strip(m.value.GetContent()) }
+
+func TestRevealErrorShownInPane(t *testing.T) {
 	m, ssm, _, _ := setup(t)
 	ssm.errs = map[string]error{"/app/db/password": &smithy.GenericAPIError{Code: "AccessDeniedException"}}
 	press(t, m, "G", "v")
-	if m.revealed || !strings.Contains(m.value.GetContent(), mask) {
-		t.Fatalf("revealed=%v content=%q", m.revealed, m.value.GetContent())
+	m.setStatus(statusInfo, "something else")
+	if got := valueText(m); !strings.Contains(got, "unavailable: AccessDeniedException") || strings.Contains(got, "loading") {
+		t.Fatalf("value pane = %q", got)
 	}
-	if m.statusKind != statusErr {
-		t.Fatalf("status = %q", m.status)
+
+	// v retries rather than hiding.
+	delete(ssm.errs, "/app/db/password")
+	press(t, m, "v")
+	if m.value.GetContent() != "hunter2" || ssm.readsOf("/app/db/password") != 2 {
+		t.Fatalf("retry: content=%q reads=%d", m.value.GetContent(), ssm.readsOf("/app/db/password"))
+	}
+}
+
+func TestPlainValueErrorShownInPane(t *testing.T) {
+	m, ssm, _, _ := setup(t)
+	ssm.errs = map[string]error{"/app/db/host": &smithy.GenericAPIError{Code: "AccessDeniedException"}}
+	press(t, m, "G", "k") // /app/db/host
+	if got := valueText(m); !strings.Contains(got, "unavailable: AccessDeniedException") {
+		t.Fatalf("value pane = %q", got)
+	}
+	press(t, m, "j", "k")
+	if n := ssm.readsOf("/app/db/host"); n != 1 {
+		t.Fatalf("reselecting should not refetch a failed value, reads=%d", n)
+	}
+	delete(ssm.errs, "/app/db/host")
+	press(t, m, "v")
+	if m.value.GetContent() != "db.local" {
+		t.Fatalf("retry: %q", m.value.GetContent())
+	}
+}
+
+func TestBinarySecretShownInPane(t *testing.T) {
+	m, _, sm, _ := setup(t)
+	sm.errs = map[string]error{"prod/api": store.ErrBinarySecret}
+	press(t, m, "tab", "G", "v")
+	m.setStatus(statusOK, "Copied something")
+	if got := valueText(m); !strings.Contains(got, "binary secret") || strings.Contains(got, "loading") {
+		t.Fatalf("value pane = %q", got)
 	}
 }
 
@@ -532,6 +567,78 @@ func TestValueScrolls(t *testing.T) {
 	drive(t, m, cmd)
 	if m.mode != modeSearchNav || m.value.YOffset() <= 1 {
 		t.Fatalf("ctrl+f in search: mode=%v offset=%d", m.mode, m.value.YOffset())
+	}
+}
+
+// reloadWith selects name and captures a read of it from the current listing, then reloads
+// after applying change to the fake store. It returns the pre-reload read.
+func reloadWith(t *testing.T, m *Model, name string, change func()) readRef {
+	t.Helper()
+	m.cur().tree.Select(name)
+	drive(t, m, m.onSelect())
+	old := m.readOf(*m.cur().item(name))
+	change()
+	press(t, m, "r")
+	if m.cur().epoch == old.epoch {
+		t.Fatal("reload should start a new snapshot")
+	}
+	return old
+}
+
+func TestOldValueReplyAfterReloadDropped(t *testing.T) {
+	m, ssm, _, _ := setup(t)
+	old := reloadWith(t, m, "/app/db/host", func() { ssm.values["/app/db/host"] = "db2.local" })
+	it := m.cur().item("/app/db/host")
+	if it.Value == nil || *it.Value != "db2.local" {
+		t.Fatalf("reload should fetch the new value: %+v", it)
+	}
+
+	m.cur().fetching[it.Name] = true // a newer read is in flight
+	m.Update(valueLoadedMsg{readRef: old, value: "db.local"})
+	if *it.Value != "db2.local" || m.value.GetContent() != "db2.local" {
+		t.Fatalf("old reply overwrote the new value: %q / %q", *it.Value, m.value.GetContent())
+	}
+	if !m.cur().fetching[it.Name] {
+		t.Fatal("old reply cleared the newer in-flight flag")
+	}
+}
+
+func TestOldCopyReplyAfterReloadNotCopied(t *testing.T) {
+	m, ssm, _, clip := setup(t)
+	press(t, m, "G")
+	old := reloadWith(t, m, "/app/db/password", func() { ssm.values["/app/db/password"] = "rotated" })
+	_, cmd := m.Update(valueLoadedMsg{readRef: old, value: "hunter2", copyAfter: true})
+	drive(t, m, cmd)
+	if len(*clip) != 0 {
+		t.Fatalf("pre-reload value copied: %v", *clip)
+	}
+	if m.statusKind != statusWarn || !strings.Contains(m.status, "copy again") {
+		t.Fatalf("status = %q", m.status)
+	}
+	press(t, m, "c")
+	if strings.Join(*clip, ",") != "rotated" {
+		t.Fatalf("clipboard = %v", *clip)
+	}
+}
+
+func TestOldTagsReplyAfterReloadDropped(t *testing.T) {
+	ssm, sm := newFakes()
+	ts := &taggedStore{fakeStore: ssm, tags: map[string]map[string]string{
+		"/app/db/host": {"env": "old"},
+	}}
+	m := newModel(ts, sm)
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	drive(t, m, m.Init())
+
+	old := reloadWith(t, m, "/app/db/host", func() { ts.tags["/app/db/host"] = map[string]string{"env": "new"} })
+	it := m.cur().item("/app/db/host")
+	if it.Tags["env"] != "new" {
+		t.Fatalf("reload should fetch new tags: %v", it.Tags)
+	}
+	m.cur().fetchingTags[it.Name] = true
+	m.Update(tagsLoadedMsg{readRef: old, tags: map[string]string{"env": "old"}})
+	if it.Tags["env"] != "new" || !m.cur().fetchingTags[it.Name] {
+		t.Fatalf("old tags reply leaked: tags=%v inflight=%v", it.Tags, m.cur().fetchingTags[it.Name])
 	}
 }
 

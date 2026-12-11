@@ -54,12 +54,15 @@ func (m *Model) layout() {
 }
 
 func (m *Model) refreshPreview() {
-	it := m.cur().item(m.shownKey)
+	b := m.cur()
+	it := b.item(m.shownKey)
 	switch {
 	case it == nil:
 		m.value.SetContent("")
 	case it.Sensitive && !m.revealed:
 		m.value.SetContent(mask + "\n\n" + dimStyle.Render("press v to reveal"))
+	case it.Value == nil && b.valueErr[it.Name] != "":
+		m.value.SetContent(errStyle.Render("unavailable: "+b.valueErr[it.Name]) + "\n\n" + dimStyle.Render("press v to retry"))
 	case it.Value == nil:
 		m.value.SetContent(dimStyle.Render("loading…"))
 	default:
