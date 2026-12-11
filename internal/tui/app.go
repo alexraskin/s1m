@@ -59,6 +59,8 @@ type backend struct {
 	// Tag lookups for backends that implement store.Tagger, by item name.
 	fetchingTags map[string]bool
 	tagErr       map[string]string
+	// valueErr holds failed value reads by item name, shown in the value pane.
+	valueErr map[string]string
 	// epoch identifies the current item snapshot. Value and tag reads carry
 	// the epoch they started in, so replies about replaced items are dropped.
 	epoch int
@@ -71,6 +73,7 @@ func (b *backend) resetFetches() {
 	b.fetching = map[string]bool{}
 	b.fetchingTags = map[string]bool{}
 	b.tagErr = map[string]string{}
+	b.valueErr = map[string]string{}
 }
 
 func (b *backend) setItems(items []store.Item) {
@@ -263,7 +266,7 @@ func (m *Model) onSelect() tea.Cmd {
 	}
 	b := m.cur()
 	var cmds []tea.Cmd
-	if !it.Sensitive && it.Value == nil && !b.fetching[it.Name] {
+	if !it.Sensitive && it.Value == nil && !b.fetching[it.Name] && b.valueErr[it.Name] == "" {
 		b.fetching[it.Name] = true
 		cmds = append(cmds, m.fetch(*it, false))
 	}
@@ -285,15 +288,20 @@ func (m *Model) hide() {
 }
 
 // toggleReveal shows or hides the selected value, fetching a sensitive one on reveal.
+// After a failed read it retries instead.
 func (m *Model) toggleReveal() tea.Cmd {
-	if m.revealed {
+	b := m.cur()
+	it := b.item(m.shownKey)
+	failed := it != nil && b.valueErr[it.Name] != ""
+	if m.revealed && !failed {
 		m.hide()
 		return nil
 	}
 	m.revealed = true
+	if failed {
+		delete(b.valueErr, it.Name)
+	}
 	m.refreshPreview()
-	b := m.cur()
-	it := b.item(m.shownKey)
 	if it == nil || it.Value != nil || b.fetching[it.Name] {
 		return nil
 	}
@@ -459,12 +467,14 @@ func (m *Model) handleValue(msg valueLoadedMsg) tea.Cmd {
 	shown := m.isActive(msg.region, msg.backend) && msg.name == m.shownKey
 	if msg.err != nil {
 		m.setStatus(statusErr, "%s: %v", msg.name, msg.err)
-		if shown && m.revealed {
-			m.revealed = false
+		// Also kept per item, so the value pane shows it after the status changes.
+		b.valueErr[msg.name] = errCode(msg.err)
+		if shown {
 			m.refreshPreview()
 		}
 		return nil
 	}
+	delete(b.valueErr, msg.name)
 	it := b.item(msg.name)
 	if it == nil {
 		return nil

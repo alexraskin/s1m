@@ -394,15 +394,50 @@ func TestLateRevealReplyDropped(t *testing.T) {
 	}
 }
 
-func TestRevealErrorRemasks(t *testing.T) {
+func valueText(m *Model) string { return ansi.Strip(m.value.GetContent()) }
+
+func TestRevealErrorShownInPane(t *testing.T) {
 	m, ssm, _, _ := setup(t)
 	ssm.errs = map[string]error{"/app/db/password": &smithy.GenericAPIError{Code: "AccessDeniedException"}}
 	press(t, m, "G", "v")
-	if m.revealed || !strings.Contains(m.value.GetContent(), mask) {
-		t.Fatalf("revealed=%v content=%q", m.revealed, m.value.GetContent())
+	m.setStatus(statusInfo, "something else")
+	if got := valueText(m); !strings.Contains(got, "unavailable: AccessDeniedException") || strings.Contains(got, "loading") {
+		t.Fatalf("value pane = %q", got)
 	}
-	if m.statusKind != statusErr {
-		t.Fatalf("status = %q", m.status)
+
+	// v retries rather than hiding.
+	delete(ssm.errs, "/app/db/password")
+	press(t, m, "v")
+	if m.value.GetContent() != "hunter2" || ssm.readsOf("/app/db/password") != 2 {
+		t.Fatalf("retry: content=%q reads=%d", m.value.GetContent(), ssm.readsOf("/app/db/password"))
+	}
+}
+
+func TestPlainValueErrorShownInPane(t *testing.T) {
+	m, ssm, _, _ := setup(t)
+	ssm.errs = map[string]error{"/app/db/host": &smithy.GenericAPIError{Code: "AccessDeniedException"}}
+	press(t, m, "G", "k") // /app/db/host
+	if got := valueText(m); !strings.Contains(got, "unavailable: AccessDeniedException") {
+		t.Fatalf("value pane = %q", got)
+	}
+	press(t, m, "j", "k")
+	if n := ssm.readsOf("/app/db/host"); n != 1 {
+		t.Fatalf("reselecting should not refetch a failed value, reads=%d", n)
+	}
+	delete(ssm.errs, "/app/db/host")
+	press(t, m, "v")
+	if m.value.GetContent() != "db.local" {
+		t.Fatalf("retry: %q", m.value.GetContent())
+	}
+}
+
+func TestBinarySecretShownInPane(t *testing.T) {
+	m, _, sm, _ := setup(t)
+	sm.errs = map[string]error{"prod/api": store.ErrBinarySecret}
+	press(t, m, "tab", "G", "v")
+	m.setStatus(statusOK, "Copied something")
+	if got := valueText(m); !strings.Contains(got, "binary secret") || strings.Contains(got, "loading") {
+		t.Fatalf("value pane = %q", got)
 	}
 }
 
