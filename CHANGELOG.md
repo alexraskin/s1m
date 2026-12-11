@@ -1,5 +1,9 @@
 # Changelog
 
+## [v2.0.3](https://github.com/alexraskin/s1m/compare/v2.0.2...v2.0.3) - 2026-12-11
+
+- Show the current region and switch regions in-app by @alexraskin in https://github.com/alexraskin/s1m/pull/6
+
 ## [v2.0.2](https://github.com/alexraskin/s1m/compare/v2.0.1...v2.0.2) - 2026-12-11
 
 - Add Nix flake by @alexraskin in https://github.com/alexraskin/s1m/pull/4
