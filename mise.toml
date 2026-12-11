@@ -2,15 +2,12 @@
 go = "1.27.5"
 goreleaser = "2.20.5"
 golangci-lint = "2.16.0"
-"aqua:suzuki-shunsuke/ghalint" = "1.6.0"
-"aqua:suzuki-shunsuke/pinact" = "5.0.2"
-"aqua:suzuki-shunsuke/ghatm" = "1.0.1"
 
 [tasks.build]
 description = "Build the s1m binary into bin/"
 run = "go build -o bin/s1m ./cmd/s1m"
 
-[tasks.run]
+[tasks.start]
 description = "Run s1m"
 run = "go run ./cmd/s1m"
 
